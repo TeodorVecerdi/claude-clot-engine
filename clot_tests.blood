@@ -1,0 +1,134 @@
+namespace clot
+
+struct Rig { w: World, es: Vec<Ent>, heads: Vec<i32>, next: Vec<i32>, pairs: Vec<Pair> }
+
+fn filled<T: std.Copy>(n: u64, x: T) -> Vec<T> {
+    let v: Vec<T> = Vec.with_capacity<T>(n)
+    for i in 0..n { v.push(x.clone()) }
+    v
+}
+
+fn rig(which: u32) -> Rig {
+    let r: Rig = Rig { w: World {}, es: filled(1024, Ent {}), heads: filled(4096, -1i32), next: filled(1024, -1i32), pairs: filled(16384, Pair {}) }
+    load(mut r.w, mut r.es, which)
+    r
+}
+
+fn Rig.run(mut r: Rig, ticks: u64) {
+    for i in 0..ticks { step(mut r.w, mut r.es, mut r.heads, mut r.next, mut r.pairs) }
+}
+
+fn Rig.sane(r: Rig) -> bool {
+    for i in 0..r.w.count.to_u64() {
+        let e: Ent = r.es[i]
+        if !e.is_dynamic() { continue }
+        if !(e.x.is_finite() && e.y.is_finite() && e.z.is_finite() && e.vel().len() < 60.0) { return false }
+        if e.y < e.hx - 0.001 { return false }
+    }
+    true
+}
+
+test "every scene survives ten seconds with nothing through the floor" {
+    for s in 0..4 {
+        let r: Rig = rig(s.to_u32())
+        r.run(600)
+        assert r.sane()
+    }
+}
+
+test "the same seed replays bit for bit" {
+    let a: Rig = rig(0)
+    let b: Rig = rig(0)
+    a.run(300)
+    b.run(300)
+    for i in 0..a.w.count.to_u64() {
+        assert a.es[i].x == b.es[i].x
+        assert a.es[i].y == b.es[i].y
+        assert a.es[i].z == b.es[i].z
+    }
+}
+
+test "the Galton board keeps every ball and heaps them in the middle" {
+    let r: Rig = rig(1)
+    r.run(2400)
+    let inner: u64 = 0
+    let outer: u64 = 0
+    for i in 0..r.w.count.to_u64() {
+        let e: Ent = r.es[i]
+        if e.group != 1 { continue }
+        assert e.x.abs() < 4.3
+        assert e.z.abs() < 0.3
+        if e.x.abs() < 2.04 { inner += 1 } else { outer += 1 }
+    }
+    assert inner + outer == 190
+    assert inner > outer * 2
+}
+
+test "a head-on hit conserves momentum" {
+    let r: Rig = rig(3)
+    for i in 0..r.es.len() { r.es[i] = Ent {} }
+    r.w = World { gravity: 0.0 }
+    spawn(mut r.w, mut r.es, Ent { kind: BALL, flags: DYNAMIC, x: -2.0, y: 5.0, vx: 6.0, hx: 0.5, bounce: 0.8 })
+    spawn(mut r.w, mut r.es, Ent { kind: BALL, flags: DYNAMIC, x: 2.0, y: 5.0, vx: -1.0, hx: 0.7, bounce: 0.8 })
+    let before: f32 = 6.0 * 0.125 - 0.343
+    r.run(120)
+    let after: f32 = r.es[0].vx * 0.125 + r.es[1].vx * 0.343
+    assert (after - before).abs() < 0.005
+    assert r.es[0].vx < r.es[1].vx
+}
+
+test "a fast ball cannot tunnel through a thin wall" {
+    let r: Rig = rig(3)
+    for i in 0..r.es.len() { r.es[i] = Ent {} }
+    r.w = World { gravity: 0.0 }
+    spawn(mut r.w, mut r.es, Ent { kind: BOX, x: 4.0, y: 5.0, hx: 0.05, hy: 3.0, hz: 3.0 })
+    spawn(mut r.w, mut r.es, Ent { kind: BALL, flags: DYNAMIC, y: 5.0, vx: 26.0, hx: 0.2 })
+    r.run(120)
+    assert r.es[1].x < 4.0
+}
+
+test "a pixel's id names the ball you clicked" {
+    let r: Rig = rig(3)
+    for i in 0..r.es.len() { r.es[i] = Ent {} }
+    r.w = World { w: 64, h: 48, ty: 2.0 }
+    spawn(mut r.w, mut r.es, Ent { kind: BALL, y: 2.0, hx: 1.0, color: RED })
+    let n: u64 = 64 * 48
+    let px: Vec<u32> = filled(n, 0u32)
+    let ids: Vec<u32> = filled(n, 0u32)
+    let mids: Vec<u32> = filled(n, 0u32)
+    let depth: Vec<f32> = filled(n, 0.0f32)
+    let glow: Vec<f32> = filled(n, 0.0f32)
+    let map: Vec<f32> = filled(SHADOW * SHADOW, 0.0f32)
+    let ao: Vec<f32> = filled(AO * AO, 0.0f32)
+    render(r.w, r.es, 0, 48, mut px, mut depth, mut ids, mut glow, mut mids, mut map, mut ao)
+    let mid: u64 = 24 * 64 + 32
+    assert ids[mid] == 1
+    assert (depth[mid] - (r.w.dist - 1.0)).abs() < 0.05
+    assert ids[0] == 0
+}
+
+/// Traps on the first heap allocation.
+@budget(max_heap_allocs: 0)
+fn frame_without_heap(mut w: World, mut es: [Ent], mut heads: [i32], mut next: [i32], mut pairs: [Pair], mut px: [u32],
+    mut depth: [f32], mut ids: [u32], mut mdepth: [f32], mut mids: [u32], mut map: [f32], mut ao: [f32]) {
+    step(mut w, mut es, mut heads, mut next, mut pairs)
+    render(w, es, 0, 48, mut px, mut depth, mut ids, mut mdepth, mut mids, mut map, mut ao)
+}
+
+test "a full frame never touches the heap" {
+    let n: u64 = 64 * 48
+    let px: Vec<u32> = filled(n, 0u32)
+    let ids: Vec<u32> = filled(n, 0u32)
+    let mids: Vec<u32> = filled(n, 0u32)
+    let depth: Vec<f32> = filled(n, 0.0f32)
+    let mdepth: Vec<f32> = filled(n, 0.0f32)
+    let map: Vec<f32> = filled(SHADOW * SHADOW, 0.0f32)
+    let ao: Vec<f32> = filled(AO * AO, 0.0f32)
+    for s in 0..4 {
+        let r: Rig = rig(s.to_u32())
+        r.w.w = 64
+        r.w.h = 48
+        r.run(90)
+        frame_without_heap(mut r.w, mut r.es, mut r.heads, mut r.next, mut r.pairs, mut px, mut depth, mut ids, mut mdepth, mut mids, mut map, mut ao)
+    }
+}

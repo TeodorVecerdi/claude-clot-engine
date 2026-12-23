@@ -1,0 +1,607 @@
+namespace clot
+
+/// A pinhole camera, ready to use.
+@derive(Copy)
+pub struct Eye { pub o: V3, pub f: V3, pub r: V3, pub u: V3, pub k: f32, pub hw: f32, pub hh: f32 }
+
+pub const SHADOW: u64 = 512
+const SHADOW_SPAN: f32 = 15.0
+pub const AO: u64 = 128
+const AO_SPAN: f32 = 12.0
+const FAR: f32 = 1000000.0
+
+pub fn eye(w: World) -> Eye {
+    let cp: f32 = std.f32.cos(w.pitch)
+    let f: V3 = v3(-std.f32.sin(w.yaw) * cp, -std.f32.sin(w.pitch), -std.f32.cos(w.yaw) * cp)
+    let r: V3 = v3(0.0, 1.0, 0.0).cross(f).norm().scale(-1.0)
+    let u: V3 = r.cross(f)
+    let hh: f32 = w.h.to_f32() * 0.5
+    let hw: f32 = w.w.to_f32() * 0.5
+    // Keep the scene framed on tall, narrow screens as well as wide ones.
+    let k: f32 = 0.36 / fmin(hh, hw * 0.9)
+    Eye { o: v3(w.tx, w.ty, w.tz).sub(f.scale(w.dist)), f: f, r: r, u: u, k: k, hw: hw, hh: hh }
+}
+
+/// The ray through a pixel. Its length along the view axis is 1, so `t` is depth.
+@inline(always) pub fn Eye.ray(c: Eye, px: f32, py: f32) -> V3 {
+    let sx: f32 = (px + 0.5 - c.hw) * c.k
+    let sy: f32 = (c.hh - py - 0.5) * c.k
+    v3(c.f.x + c.r.x * sx + c.u.x * sy, c.f.y + c.r.y * sx + c.u.y * sy, c.f.z + c.r.z * sx + c.u.z * sy)
+}
+
+@derive(Copy)
+struct Span { x0: u64, x1: u64, y0: u64, y1: u64 }
+
+fn span(x0: f32, x1: f32, y0: f32, y1: f32, w: u64, h: u64) -> Span {
+    let fw: f32 = w.to_f32()
+    let fh: f32 = h.to_f32()
+    Span {
+        x0: fmax(0.0, fmin(fw, x0)).to_u64(), x1: fmax(0.0, fmin(fw, x1 + 1.0)).to_u64()
+        y0: fmax(0.0, fmin(fh, y0)).to_u64(), y1: fmax(0.0, fmin(fh, y1 + 1.0)).to_u64()
+    }
+}
+
+/// Writes each visible entity's depth and index. With `mirror`, draws the world upside down,
+/// which is what the polished floor sees.
+fn raster(w: World, es: [Ent], c: Eye, mirror: bool, wd: u64, y0: u64, y1: u64, mut depth: [f32], mut ids: [u32]) {
+    for i in y0 * wd..y1 * wd {
+        depth[i] = FAR
+        ids[i] = 0
+    }
+    let flip: f32 = if mirror { -1.0 } else { 1.0 }
+    for i in 0..w.count.to_u64() {
+        let e: Ent = es[i]
+        if e.kind == NONE || e.flags & HIDDEN != 0 { continue }
+        let rel: V3 = v3(e.x, e.y * flip, e.z).sub(c.o)
+        let id: u32 = i.to_u32() + 1
+        if e.kind == BALL {
+            draw_ball(v3(rel.dot(c.r), rel.dot(c.u), rel.dot(c.f)), e.hx, c, wd, y0, y1, id, mut depth, mut ids)
+        } else {
+            let ax: V3 = e.ax()
+            let ay: V3 = e.ay()
+            let az: V3 = e.az()
+            draw_box(rel, v3(ax.x, ax.y * flip, ax.z), v3(ay.x, ay.y * flip, ay.z), v3(az.x, az.y * flip, az.z),
+                v3(e.hx, e.hy, e.hz), c, wd, y0, y1, id, mut depth, mut ids)
+        }
+    }
+}
+
+fn draw_ball(p: V3, r: f32, c: Eye, w: u64, top: u64, end: u64, id: u32, mut depth: [f32], mut ids: [u32]) {
+    if p.z - r < 0.05 { return }
+    // Exact outline of a sphere in perspective, per axis.
+    let inv: f32 = 1.0 / (p.z * p.z - r * r)
+    let qx: f32 = r * (p.x * p.x + p.z * p.z - r * r).sqrt()
+    let qy: f32 = r * (p.y * p.y + p.z * p.z - r * r).sqrt()
+    let ik: f32 = 1.0 / c.k
+    let s: Span = span(c.hw + (p.x * p.z - qx) * inv * ik, c.hw + (p.x * p.z + qx) * inv * ik,
+        c.hh - (p.y * p.z + qy) * inv * ik, c.hh - (p.y * p.z - qy) * inv * ik, w, end)
+    let cc: f32 = p.dot(p) - r * r
+    for y in std.num.max(s.y0, top)..s.y1 {
+        let sy: f32 = (c.hh - y.to_f32() - 0.5) * c.k
+        let by: f32 = sy * p.y + p.z
+        let ay: f32 = 1.0 + sy * sy
+        let row: u64 = y * w
+        for x in s.x0..s.x1 {
+            let sx: f32 = (x.to_f32() + 0.5 - c.hw) * c.k
+            let b: f32 = sx * p.x + by
+            let a: f32 = sx * sx + ay
+            let q: f32 = b * b - a * cc
+            if q > 0.0 {
+                let t: f32 = (b - q.sqrt()) / a
+                let at: u64 = row + x
+                if t < depth[at] {
+                    depth[at] = t
+                    ids[at] = id
+                }
+            }
+        }
+    }
+}
+
+/// Entry distance of a ray into a box, or a negative number for a miss.
+@inline(always) fn slab_hit(o: V3, d: V3, h: V3) -> f32 {
+    let ix: f32 = 1.0 / (if fabs(d.x) < 0.0000001 { 0.0000001 } else { d.x })
+    let iy: f32 = 1.0 / (if fabs(d.y) < 0.0000001 { 0.0000001 } else { d.y })
+    let iz: f32 = 1.0 / (if fabs(d.z) < 0.0000001 { 0.0000001 } else { d.z })
+    let kx: f32 = h.x * fabs(ix)
+    let ky: f32 = h.y * fabs(iy)
+    let kz: f32 = h.z * fabs(iz)
+    let near: f32 = fmax(fmax(-o.x * ix - kx, -o.y * iy - ky), -o.z * iz - kz)
+    let far: f32 = fmin(fmin(-o.x * ix + kx, -o.y * iy + ky), -o.z * iz + kz)
+    if near > far { -1.0 } else { near }
+}
+
+@derive(Copy)
+struct Row { from: u64, to: u64 }
+
+/// The stretch of one scanline inside the outline of eight projected corners.
+/// Every line between two corners lies inside the outline, so the extremes of all 28 are its edges.
+fn hull_row(hx: [f32; 8], hy: [f32; 8], y: f32, x0: u64, x1: u64) -> Row {
+    let lo: f32 = 1000000.0
+    let hi: f32 = -1000000.0
+    for a in 0..8 {
+        // Corners level with this row count too, or short rows at the tips go missing.
+        if fabs(hy[a] - y - 0.5) <= 1.0 {
+            lo = fmin(lo, hx[a])
+            hi = fmax(hi, hx[a])
+        }
+        for b in 0..a {
+            let dy: f32 = hy[b] - hy[a]
+            if fabs(dy) < 0.0001 { continue }
+            for k in 0..2 {
+                let t: f32 = (y + k.to_f32() - hy[a]) / dy
+                if t < 0.0 || t > 1.0 { continue }
+                let x: f32 = hx[a] + (hx[b] - hx[a]) * t
+                lo = fmin(lo, x)
+                hi = fmax(hi, x)
+            }
+        }
+    }
+    if hi < lo { return Row { from: x0, to: x0 } }
+    let from: u64 = std.num.max(x0, fmax(lo - 1.0, 0.0).to_u64())
+    let to: u64 = std.num.min(x1, fmax(hi + 2.0, 0.0).to_u64())
+    Row { from: std.num.min(from, to), to: to }
+}
+
+fn draw_box(rel: V3, ax: V3, ay: V3, az: V3, half: V3, c: Eye, w: u64, top: u64, end: u64, id: u32, mut depth: [f32], mut ids: [u32]) {
+    let x0: f32 = 1000000.0
+    let x1: f32 = -1000000.0
+    let y0: f32 = 1000000.0
+    let y1: f32 = -1000000.0
+    let ik: f32 = 1.0 / c.k
+    let behind: u32 = 0
+    let hx: [f32; 8] = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+    let hy: [f32; 8] = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+    for q in 0..8 {
+        let p: V3 = rel.add(ax.scale(if q % 2 == 0 { -half.x } else { half.x }))
+            .add(ay.scale(if q / 2 % 2 == 0 { -half.y } else { half.y }))
+            .add(az.scale(if q / 4 == 0 { -half.z } else { half.z }))
+        let z: f32 = p.dot(c.f)
+        if z < 0.05 {
+            behind += 1
+            continue
+        }
+        let sx: f32 = c.hw + p.dot(c.r) / z * ik
+        let sy: f32 = c.hh - p.dot(c.u) / z * ik
+        x0 = fmin(x0, sx)
+        x1 = fmax(x1, sx)
+        y0 = fmin(y0, sy)
+        y1 = fmax(y1, sy)
+        hx[q] = sx
+        hy[q] = sy
+    }
+    if behind == 8 { return }
+    let s: Span = if behind > 0 { Span { x0: 0, x1: w, y0: 0, y1: end } } else { span(x0, x1, y0, y1, w, end) }
+    let o: V3 = v3(-rel.dot(ax), -rel.dot(ay), -rel.dot(az))
+    let fl: V3 = v3(c.f.dot(ax), c.f.dot(ay), c.f.dot(az))
+    let rl: V3 = v3(c.r.dot(ax), c.r.dot(ay), c.r.dot(az)).scale(c.k)
+    let ul: V3 = v3(c.u.dot(ax), c.u.dot(ay), c.u.dot(az)).scale(c.k)
+    for y in std.num.max(s.y0, top)..s.y1 {
+        let base: V3 = fl.add(ul.scale(c.hh - y.to_f32() - 0.5))
+        let row: u64 = y * w
+        let r: Row = if behind > 0 { Row { from: s.x0, to: s.x1 } } else { hull_row(hx, hy, y.to_f32(), s.x0, s.x1) }
+        for x in r.from..r.to {
+            let t: f32 = slab_hit(o, base.add(rl.scale(x.to_f32() + 0.5 - c.hw)), half)
+            let at: u64 = row + x
+            if t > 0.02 && t < depth[at] {
+                depth[at] = t
+                ids[at] = id
+            }
+        }
+    }
+}
+
+@derive(Copy)
+struct Sun { l: V3, r: V3, u: V3 }
+
+fn sun() -> Sun {
+    let l: V3 = v3(-0.48, 0.78, 0.40).norm()
+    let r: V3 = v3(0.0, 1.0, 0.0).cross(l).norm()
+    Sun { l: l, r: r, u: l.cross(r) }
+}
+
+/// Height towards the sun at each texel. Higher means closer to the light.
+fn shadow_map(w: World, es: [Ent], s: Sun, mut map: [f32]) {
+    for i in 0..map.len() { map[i] = -FAR }
+    let half: f32 = SHADOW.to_f32() * 0.5
+    let k: f32 = half / SHADOW_SPAN
+    let ik: f32 = 1.0 / k
+    for i in 0..w.count.to_u64() {
+        let e: Ent = es[i]
+        if e.kind == NONE || e.flags & HIDDEN != 0 || e.glow > 0.0 { continue }
+        let p: V3 = v3(e.pos().dot(s.r), e.pos().dot(s.u), e.pos().dot(s.l))
+        if e.kind == BALL {
+            let q: Span = span(half + (p.x - e.hx) * k, half + (p.x + e.hx) * k, half + (p.y - e.hx) * k, half + (p.y + e.hx) * k, SHADOW, SHADOW)
+            let rr: f32 = e.hx * e.hx
+            for y in q.y0..q.y1 {
+                let dy: f32 = (y.to_f32() + 0.5 - half) * ik - p.y
+                for x in q.x0..q.x1 {
+                    let dx: f32 = (x.to_f32() + 0.5 - half) * ik - p.x
+                    let z2: f32 = rr - dx * dx - dy * dy
+                    let at: u64 = y * SHADOW + x
+                    // The lower half of the ball casts, so its lit side never shadows itself.
+                    if z2 > 0.0 { map[at] = fmax(map[at], p.z) }
+                }
+            }
+        } else {
+            let ax: V3 = e.ax()
+            let ay: V3 = e.ay()
+            let az: V3 = e.az()
+            let ex: f32 = fabs(ax.dot(s.r)) * e.hx + fabs(ay.dot(s.r)) * e.hy + fabs(az.dot(s.r)) * e.hz
+            let ey: f32 = fabs(ax.dot(s.u)) * e.hx + fabs(ay.dot(s.u)) * e.hy + fabs(az.dot(s.u)) * e.hz
+            let q: Span = span(half + (p.x - ex) * k, half + (p.x + ex) * k, half + (p.y - ey) * k, half + (p.y + ey) * k, SHADOW, SHADOW)
+            let d: V3 = v3(-s.l.dot(ax), -s.l.dot(ay), -s.l.dot(az))
+            for y in q.y0..q.y1 {
+                let dy: f32 = (y.to_f32() + 0.5 - half) * ik - p.y
+                for x in q.x0..q.x1 {
+                    let dx: f32 = (x.to_f32() + 0.5 - half) * ik - p.x
+                    let from: V3 = s.r.scale(dx).add(s.u.scale(dy)).add(s.l.scale(50.0))
+                    let t: f32 = slab_hit(v3(from.dot(ax), from.dot(ay), from.dot(az)), d, v3(e.hx, e.hy, e.hz))
+                    let at: u64 = y * SHADOW + x
+                    if t > 0.0 { map[at] = fmax(map[at], p.z + 50.0 - t) }
+                }
+            }
+        }
+    }
+}
+
+/// 1 in full sun, 0 in full shade, softened over a 3x3 neighbourhood.
+fn sunlit(map: [f32], s: Sun, p: V3, bias: f32) -> f32 {
+    let half: f32 = SHADOW.to_f32() * 0.5
+    let k: f32 = half / SHADOW_SPAN
+    let fx: f32 = half + p.dot(s.r) * k - 1.0
+    let fy: f32 = half + p.dot(s.u) * k - 1.0
+    let top: f32 = SHADOW.to_f32() - 4.0
+    if !(fx >= 1.0 && fy >= 1.0 && fx <= top && fy <= top) { return 1.0 }
+    let z: f32 = p.dot(s.l) + bias
+    let ix: u64 = fx.to_u64()
+    let iy: u64 = fy.to_u64()
+    let tx: f32 = fx - ix.to_f32()
+    let ty: f32 = fy - iy.to_f32()
+    let at: u64 = iy * SHADOW + ix
+    let sum: f32 = shadow_row(map[at..at + 3], z, tx) * (1.0 - ty)
+        + shadow_row(map[at + SHADOW..at + SHADOW + 3], z, tx)
+        + shadow_row(map[at + 2 * SHADOW..at + 2 * SHADOW + 3], z, tx) * ty
+    sum * 0.25
+}
+
+@inline(always) fn shadow_row(m: [f32], z: f32, t: f32) -> f32 {
+    let a: f32 = if m[0] > z { 0.0 } else { 1.0 - t }
+    let b: f32 = if m[1] > z { 0.0 } else { 1.0 }
+    let c: f32 = if m[2] > z { 0.0 } else { t }
+    a + b + c
+}
+
+/// Soft contact shade on the floor: how much sky each patch loses to what sits above it.
+fn floor_shade(w: World, es: [Ent], mut ao: [f32]) {
+    for i in 0..ao.len() { ao[i] = 0.0 }
+    let half: f32 = AO.to_f32() * 0.5
+    let k: f32 = half / AO_SPAN
+    let ik: f32 = 1.0 / k
+    for i in 0..w.count.to_u64() {
+        let e: Ent = es[i]
+        if e.kind == NONE || e.flags & HIDDEN != 0 { continue }
+        if e.kind == BALL {
+            if e.y > e.hx * 6.0 { continue }
+            let far: f32 = e.hx * 3.0 + ik
+            let q: Span = span(half + (e.x - far) * k, half + (e.x + far) * k, half + (e.z - far) * k, half + (e.z + far) * k, AO, AO)
+            for y in q.y0..q.y1 {
+                let dz: f32 = (y.to_f32() + 0.5 - half) * ik - e.z
+                for x in q.x0..q.x1 {
+                    let dx: f32 = (x.to_f32() + 0.5 - half) * ik - e.x
+                    let l2: f32 = dx * dx + dz * dz + e.y * e.y
+                    ao[y * AO + x] += e.hx * e.hx * fmax(e.y, 0.05) / (l2 * l2.sqrt()) * 0.85
+                }
+            }
+        } else {
+            let low: f32 = e.y - fabs(e.ct) * e.hy - fabs(e.st) * e.hx
+            if low > 1.6 { continue }
+            let lift: f32 = fmax(low, 0.0)
+            let far: f32 = v3(e.hx, 0.0, e.hz).len() + 1.2
+            let q: Span = span(half + (e.x - far) * k, half + (e.x + far) * k, half + (e.z - far) * k, half + (e.z + far) * k, AO, AO)
+            for y in q.y0..q.y1 {
+                let dz: f32 = (y.to_f32() + 0.5 - half) * ik - e.z
+                for x in q.x0..q.x1 {
+                    let dx: f32 = (x.to_f32() + 0.5 - half) * ik - e.x
+                    let lx: f32 = fmax(fabs(dx * e.cy - dz * e.sn) - e.hx * fabs(e.ct), 0.0)
+                    let lz: f32 = fmax(fabs(dx * e.sn + dz * e.cy) - e.hz, 0.0)
+                    let l: f32 = (lx * lx + lz * lz + lift * lift).sqrt()
+                    ao[y * AO + x] += 0.55 * fmax(0.0, 1.0 - l * 1.1) * fmax(0.0, 1.0 - l * 1.1)
+                }
+            }
+        }
+    }
+}
+
+fn floor_ao(ao: [f32], x: f32, z: f32) -> f32 {
+    let half: f32 = AO.to_f32() * 0.5
+    let k: f32 = half / AO_SPAN
+    let fx: f32 = half + x * k - 0.5
+    let fz: f32 = half + z * k - 0.5
+    let top: f32 = AO.to_f32() - 2.0
+    if fx < 0.0 || fz < 0.0 || fx > top || fz > top { return 1.0 }
+    let ix: u64 = fx.to_u64()
+    let iz: u64 = fz.to_u64()
+    let tx: f32 = fx - ix.to_f32()
+    let tz: f32 = fz - iz.to_f32()
+    let at: u64 = iz * AO + ix
+    let a: f32 = ao[at] + (ao[at + 1] - ao[at]) * tx
+    let b: f32 = ao[at + AO] + (ao[at + AO + 1] - ao[at + AO]) * tx
+    1.0 / (1.0 + a + (b - a) * tz)
+}
+
+@derive(Copy)
+struct Lamp { p: V3 = V3 { x: 0.0, y: 0.0, z: 0.0 }, c: V3 = V3 { x: 0.0, y: 0.0, z: 0.0 }, r: f32 = 0.0 }
+
+/// Everything a pixel needs to know about the light.
+@derive(Copy)
+struct Mood { s: Sun, sun: V3, sky: V3, back: V3, floor: V3, day: f32, lamps: [Lamp; 4], n: u64 }
+
+fn mood(w: World, es: [Ent]) -> Mood {
+    let t: f32 = sat(w.night)
+    let lamps: [Lamp; 4] = [Lamp {}, Lamp {}, Lamp {}, Lamp {}]
+    let n: u64 = 0
+    for i in 0..w.count.to_u64() {
+        let e: Ent = es[i]
+        if e.kind != NONE && e.glow > 0.0 && n < 4 {
+            lamps[n] = Lamp { p: e.pos(), c: rgb(e.color).scale(e.glow * (2.0 + 9.0 * e.hx)), r: e.hx }
+            n += 1
+        }
+    }
+    Mood {
+        s: sun()
+        sun: v3(1.02, 0.95, 0.86).mix(v3(0.05, 0.07, 0.13), t)
+        sky: v3(0.56, 0.60, 0.68).mix(v3(0.022, 0.026, 0.045), t)
+        back: v3(0.80, 0.765, 0.735).mix(v3(0.012, 0.010, 0.018), t)
+        floor: v3(0.74, 0.70, 0.665).mix(v3(0.16, 0.14, 0.15), t)
+        day: 1.0 - t, lamps: lamps, n: n
+    }
+}
+
+/// sRGB hex to linear, using the square as a cheap stand-in for the real curve.
+@inline fn rgb(c: u32) -> V3 {
+    let r: f32 = (c >> 16 & 255).to_f32() * 0.003921569
+    let g: f32 = (c >> 8 & 255).to_f32() * 0.003921569
+    let b: f32 = (c & 255).to_f32() * 0.003921569
+    v3(r * r, g * g, b * b)
+}
+
+@inline fn lamplight(m: Mood, p: V3, n: V3) -> V3 {
+    let sum: V3 = v3(0.0, 0.0, 0.0)
+    for i in 0..m.n {
+        let d: V3 = m.lamps[i].p.sub(p)
+        let l2: f32 = d.dot(d) + 0.05
+        let l: f32 = l2.sqrt()
+        let k: f32 = fmax(0.0, d.dot(n) / l * 0.8 + 0.2) / (l2 + 1.0)
+        sum = sum.add(m.lamps[i].c.scale(k))
+    }
+    sum
+}
+
+fn floor_color(m: Mood, map: [f32], ao: [f32], p: V3) -> V3 {
+    let lit: f32 = sunlit(map, m.s, p, 0.0)
+    let shade: f32 = floor_ao(ao, p.x, p.z)
+    let light: V3 = m.sun.scale(lit * 0.62).add(m.sky.scale(shade))
+    if m.n > 0 { light = light.add(lamplight(m, p, v3(0.0, 1.0, 0.0)).scale(shade)) }
+    m.floor.mul(light)
+}
+
+/// The photo studio around the scene: a graded backdrop with two softboxes.
+@inline fn studio(m: Mood, d: V3) -> V3 {
+    let c: V3 = m.back.mix(m.sky, sat(d.y * 1.4)).scale(0.85)
+    if d.y > 0.05 {
+        let ix: f32 = d.x / d.y
+        let iz: f32 = d.z / d.y
+        let a: f32 = smooth(0.62, 0.5, fabs(ix + 0.75)) * smooth(0.95, 0.8, fabs(iz - 0.5))
+        let b: f32 = smooth(0.24, 0.16, fabs(ix - 1.6)) * smooth(1.6, 1.4, fabs(iz + 0.2))
+        c = c.add(v3(2.6, 2.5, 2.35).scale((a + b * 0.6) * (0.06 + 0.94 * m.day)))
+    }
+    c
+}
+
+/// A plain, unshadowed version for the floor's faint reflections.
+fn ghost(m: Mood, e: Ent, p: V3) -> V3 {
+    let base: V3 = rgb(e.color)
+    if e.glow > 0.0 { return base.scale(e.glow * 1.6) }
+    let n: V3 = p.sub(e.pos()).norm()
+    let light: V3 = m.sun.scale(fmax(n.dot(m.s.l), 0.0) * 0.6).add(m.sky.scale(0.6 + n.y * 0.3))
+    if m.n > 0 { light = light.add(lamplight(m, p, n)) }
+    base.mul(light)
+}
+
+/// Colour of an entity at `p`, seen along `d`.
+fn surface(m: Mood, map: [f32], ao: [f32], e: Ent, p: V3, d: V3) -> V3 {
+    let base: V3 = rgb(e.color)
+    if e.glow > 0.0 {
+        let n: V3 = p.sub(e.pos()).norm()
+        return base.scale(e.glow * (0.7 + 1.5 * sat(-d.dot(n))))
+    }
+    let n: V3 = v3(0.0, 1.0, 0.0)
+    let open: f32 = 1.0
+    if e.kind == BALL {
+        n = p.sub(e.pos()).scale(1.0 / e.hx)
+        open = 1.0 / (1.0 + fmax(0.0, n.dot(v3(e.sx, e.sy, e.sz)) * 1.5))
+    } else {
+        let q: V3 = p.sub(e.pos())
+        let ax: V3 = e.ax()
+        let ay: V3 = e.ay()
+        let az: V3 = e.az()
+        let l: V3 = v3(q.dot(ax), q.dot(ay), q.dot(az))
+        // Bevel: near an edge the normal leans towards the neighbouring face.
+        let bx: f32 = sat((fabs(l.x) - e.hx + 0.035) * 28.0)
+        let by: f32 = sat((fabs(l.y) - e.hy + 0.035) * 28.0)
+        let bz: f32 = sat((fabs(l.z) - e.hz + 0.035) * 28.0)
+        let sx: f32 = if l.x < 0.0 { -bx * bx } else { bx * bx }
+        let sy: f32 = if l.y < 0.0 { -by * by } else { by * by }
+        let sz: f32 = if l.z < 0.0 { -bz * bz } else { bz * bz }
+        n = ax.scale(sx).add(ay.scale(sy)).add(az.scale(sz)).norm()
+    }
+    let nl: f32 = n.dot(m.s.l)
+    let lit: f32 = if nl > 0.0 { sunlit(map, m.s, p.add(n.scale(0.06)), 0.05) } else { 0.0 }
+    // Sky from above, floor bounce from below.
+    let up: f32 = n.y * 0.5 + 0.5
+    let near: f32 = 1.0 / (1.0 + fmax(p.y, 0.0) * 1.5)
+    let under: f32 = if n.y < 0.0 { 1.0 + n.y * near * 0.75 } else { 1.0 }
+    let sky: V3 = m.floor.mul(m.sky).scale(0.8).mix(m.sky, up).scale(open * under)
+    let light: V3 = m.sun.scale(fmax(nl, 0.0) * lit * 1.05).add(sky)
+    if m.n > 0 { light = light.add(lamplight(m, p, n).scale(open)) }
+    let c: V3 = base.mul(light)
+
+    let r: V3 = d.sub(n.scale(2.0 * d.dot(n)))
+    let f: f32 = 1.0 - sat(-d.dot(n))
+    let f2: f32 = f * f
+    let fres: f32 = (0.05 + 0.75 * f2 * f2 * f) * e.gloss
+    let seen: V3 = if r.y < -0.02 {
+        let t: f32 = p.y / -r.y
+        if t < 9.0 {
+            let g: V3 = p.add(r.scale(t))
+            // A faint reflection does not need real shadows in it.
+            if fres > 0.07 { floor_color(m, map, ao, g) } else { m.floor.mul(m.sun.scale(0.45).add(m.sky)).scale(floor_ao(ao, g.x, g.z)) }
+        } else { m.back.scale(0.8) }
+    } else { studio(m, r) }
+    c = c.scale(1.0 - fres).add(seen.scale(fres * (0.35 + 0.65 * open)))
+    let h: f32 = sat(r.dot(m.s.l))
+    let h2: f32 = h * h
+    let h8: f32 = h2 * h2 * h2 * h2
+    let h64: f32 = h8 * h8 * h8 * h8 * h8 * h8 * h8 * h8
+    c = c.add(m.sun.scale(h64 * h8 * lit * e.gloss * 1.6))
+    for i in 0..m.n {
+        let to: V3 = m.lamps[i].p.sub(p)
+        let s: f32 = sat(r.dot(to.norm()))
+        let s4: f32 = s * s * s * s
+        let s16: f32 = s4 * s4 * s4 * s4
+        c = c.add(m.lamps[i].c.scale(s16 * s16 * e.gloss * 0.5 / (1.0 + to.dot(to))))
+    }
+    c
+}
+
+/// Film-ish shoulder and gamma, packed for a canvas.
+@inline fn pack(c: V3) -> u32 {
+    let r: f32 = tone(c.x)
+    let g: f32 = tone(c.y)
+    let b: f32 = tone(c.z)
+    0xff000000 | b.to_u32() << 16 | g.to_u32() << 8 | r.to_u32()
+}
+@inline fn tone(x: f32) -> f32 {
+    let y: f32 = x * (1.0 + x * 0.12) / (1.0 + x * 0.28)
+    fmin(fmax(y, 0.0).sqrt() * 255.0, 255.0)
+}
+
+/// Light scattered towards the eye by haze, from the eye out to depth `far`.
+/// The closed form of an inverse-square lamp integrated along the ray, so things in front block it.
+@inline fn haze(m: Mood, o: V3, u: V3, far: f32) -> V3 {
+    let sum: V3 = v3(0.0, 0.0, 0.0)
+    for i in 0..m.n {
+        let rel: V3 = m.lamps[i].p.sub(o)
+        let near: f32 = rel.dot(u)
+        let q: f32 = (fmax(rel.dot(rel) - near * near, 0.0) + m.lamps[i].r * m.lamps[i].r * 0.5).sqrt()
+        let k: f32 = (arc((far - near) / q) + arc(near / q)) / q
+        sum = sum.add(m.lamps[i].c.scale(k * 0.0045))
+    }
+    sum
+}
+/// A quick arctangent, good to about half a percent.
+@inline fn arc(x: f32) -> f32 {
+    let a: f32 = fabs(x)
+    let z: f32 = if a > 1.0 { 1.0 / a } else { a }
+    let r: f32 = z * (0.7853982 + 0.273 * (1.0 - z))
+    let t: f32 = if a > 1.0 { 1.5707964 - r } else { r }
+    if x < 0.0 { -t } else { t }
+}
+
+/// Draws rows `top..end` of one frame. Every pixel on screen comes out of this function.
+/// Bands are independent, so the page can hand one to each core.
+pub fn render(w: World, es: [Ent], top: u64, end: u64, mut px: [u32], mut depth: [f32], mut ids: [u32],
+    mut mdepth: [f32], mut mids: [u32], mut map: [f32], mut ao: [f32]) {
+    let c: Eye = eye(w)
+    let m: Mood = mood(w, es)
+    let wd: u64 = w.w.to_u64()
+    let hd: u64 = w.h.to_u64()
+    // Two spare rows either side feed the outline and edge blur.
+    let y0: u64 = top.saturating_sub(2)
+    let y1: u64 = std.num.min(end + 2, hd)
+    if wd < 8 || y0 >= y1 { return }
+    shadow_map(w, es, m.s, mut map)
+    floor_shade(w, es, mut ao)
+    // The floor is only faintly mirrored, so its view is traced at half size.
+    let half: Eye = Eye { k: c.k * 2.0, hw: c.hw * 0.5, hh: c.hh * 0.5, ..c }
+    let mw: u64 = (wd + 1) / 2
+    raster(w, es, half, true, mw, y0 / 2, (y1 + 1) / 2, mut mdepth, mut mids)
+    raster(w, es, c, false, wd, y0, y1, mut depth, mut ids)
+    for y in y0..y1 {
+        let row: u64 = y * wd
+        for x in 0..wd {
+            let at: u64 = row + x
+            let d: V3 = c.ray(x.to_f32(), y.to_f32())
+            let ground: f32 = if d.y < -0.0001 { -c.o.y / d.y } else { FAR }
+            let len: f32 = d.len()
+            let u: V3 = d.scale(1.0 / len)
+            let t: f32 = depth[at]
+            let col: V3 = m.back
+            if t < ground {
+                col = surface(m, map, ao, es[ids[at].to_u64() - 1], c.o.add(d.scale(t)), u)
+            } else {
+                ids[at] = 0
+                if ground < FAR {
+                    let p: V3 = c.o.add(d.scale(ground))
+                    let fade: f32 = smooth(90.0, 620.0, p.x * p.x + p.z * p.z)
+                    if fade < 1.0 {
+                        let f: V3 = floor_color(m, map, ao, p)
+                        let q: f32 = 1.0 + u.y
+                        let fres: f32 = 0.07 + 0.5 * q * q * q * q
+                        let mat: u64 = y / 2 * mw + x / 2
+                        let mid: u32 = mids[mat]
+                        let see: V3 = if mid > 0 {
+                            let hd: V3 = half.ray((x / 2).to_f32(), (y / 2).to_f32())
+                            let v: V3 = c.o.add(hd.scale(mdepth[mat]))
+                            ghost(m, es[mid.to_u64() - 1], v3(v.x, -v.y, v.z))
+                        } else { m.back }
+                        col = f.mix(see, fres).mix(m.back, fade)
+                    }
+                }
+            }
+            if m.n > 0 { col = col.add(haze(m, c.o, u, fmin(fmin(t, ground) * len, 60.0))) }
+            px[at] = pack(col)
+        }
+    }
+    outline(w, ids, y0, y1, mut px)
+    soften(w, ids, y0, y1, mut px)
+}
+
+fn outline(w: World, ids: [u32], y0: u64, y1: u64, mut px: [u32]) {
+    let s: u32 = w.selected
+    if s == 0 { return }
+    let wd: u64 = w.w.to_u64()
+    if y1 < y0 + 5 { return }
+    for y in y0 + 2..y1 - 2 {
+        for x in 2..wd - 2 {
+            let i: u64 = y * wd + x
+            if ids[i] == s { continue }
+            if ids[i - 1] == s || ids[i + 1] == s || ids[i - wd] == s || ids[i + wd] == s || ids[i - 2] == s || ids[i + 2] == s || ids[i - 2 * wd] == s || ids[i + 2 * wd] == s {
+                px[i] = 0xffff7a1e
+            }
+        }
+    }
+}
+
+@inline fn blend5(a: u32, b: u32, c: u32, d: u32, e: u32) -> u32 {
+    let rb: u32 = ((a & 0xff00ff) * 4 + (b & 0xff00ff) + (c & 0xff00ff) + (d & 0xff00ff) + (e & 0xff00ff)) >> 3 & 0xff00ff
+    let g: u32 = ((a >> 8 & 0xff) * 4 + (b >> 8 & 0xff) + (c >> 8 & 0xff) + (d >> 8 & 0xff) + (e >> 8 & 0xff)) >> 3
+    0xff000000 | rb | g << 8
+}
+
+/// Antialiasing on the cheap: blur only where one object meets another.
+fn soften(w: World, ids: [u32], y0: u64, y1: u64, mut px: [u32]) {
+    let wd: u64 = w.w.to_u64()
+    if y1 < y0 + 3 { return }
+    for y in y0 + 1..y1 - 1 {
+        for x in 1..wd - 1 {
+            let i: u64 = y * wd + x
+            let s: u32 = ids[i]
+            if s != ids[i + 1] || s != ids[i + wd] || s != ids[i - 1] || s != ids[i - wd] {
+                px[i] = blend5(px[i], px[i - 1], px[i + 1], px[i - wd], px[i + wd])
+            }
+        }
+    }
+}
+

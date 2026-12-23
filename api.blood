@@ -1,0 +1,68 @@
+namespace clot
+
+// The whole surface the browser can touch. Every buffer belongs to the caller, and every
+// access below is bounds-checked. There are no imports, so the engine cannot reach out.
+
+@export("clot_ent_size") pub fn c_ent_size() -> u32 { 128 }
+
+@export("clot_load") pub fn c_load(mut w: World, mut es: [Ent], which: u32) { load(mut w, mut es, which) }
+
+@export("clot_step") pub fn c_step(mut w: World, mut es: [Ent], mut heads: [i32], mut next: [i32], mut pairs: [Pair]) {
+    step(mut w, mut es, mut heads, mut next, mut pairs)
+}
+
+@export("clot_render") pub fn c_render(w: World, es: [Ent], top: u32, end: u32, mut px: [u32], mut depth: [f32], mut ids: [u32],
+    mut mdepth: [f32], mut mids: [u32], mut map: [f32], mut ao: [f32]) {
+    render(w, es, top.to_u64(), end.to_u64(), mut px, mut depth, mut ids, mut mdepth, mut mids, mut map, mut ao)
+}
+
+/// Recomputes a box's axes after the editor changes its angles.
+@export("clot_pose") pub fn c_pose(mut es: [Ent], i: u32) {
+    let k: u64 = i.to_u64()
+    if k < es.len() { es[k].pose() }
+}
+
+/// Aims the grab point at a pixel, on the plane through the entity that faces the camera.
+@export("clot_drag") pub fn c_drag(mut w: World, mut es: [Ent], i: u32, sx: f32, sy: f32) {
+    let k: u64 = i.to_u64()
+    if k >= es.len() { return }
+    let e: Ent = es[k]
+    let c: Eye = eye(w)
+    let t: f32 = e.pos().sub(c.o).dot(c.f)
+    let p: V3 = c.o.add(c.ray(sx, sy).scale(t))
+    let low: f32 = if e.kind == BALL { e.hx } else { e.hy }
+    w.gx = p.x
+    w.gy = fmax(p.y, low)
+    w.gz = p.z
+    if !e.is_dynamic() {
+        es[k].x = w.gx
+        es[k].y = w.gy
+        es[k].z = w.gz
+        es[k].homey = w.gy
+    }
+}
+
+/// Fires a heavy ball from the camera. Once the world is full, the oldest shot is recycled.
+@export("clot_throw") pub fn c_throw(mut w: World, mut es: [Ent], sx: f32, sy: f32) -> u32 {
+    let c: Eye = eye(w)
+    let d: V3 = c.ray(sx, sy).norm()
+    let o: V3 = c.o.add(d.scale(1.5))
+    let shots: u32 = 0
+    let oldest: u64 = es.len()
+    let age: f32 = -1.0
+    for i in 0..w.count.to_u64() {
+        if es[i].group == 99 {
+            shots += 1
+            if es[i].age > age {
+                age = es[i].age
+                oldest = i
+            }
+        }
+    }
+    if shots >= 24 && oldest < es.len() { es[oldest].kind = NONE }
+    spawn(mut w, mut es, Ent {
+        kind: BALL, flags: DYNAMIC, color: 0x20508c, x: o.x, y: fmax(o.y, 0.5), z: o.z,
+        vx: d.x * 22.0, vy: d.y * 22.0 + 1.5, vz: d.z * 22.0,
+        hx: 0.42, hy: 0.42, hz: 0.42, gloss: 0.95, bounce: 0.5, group: 99
+    }).to_u32()
+}

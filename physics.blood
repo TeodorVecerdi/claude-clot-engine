@@ -1,0 +1,352 @@
+namespace clot
+
+/// A possible contact for this frame. `want` is the bounce speed owed after solving.
+@repr(C) @derive(Copy)
+pub struct Pair {
+    pub a: u32 = 0
+    pub b: u32 = 0
+    pub nx: f32 = 0.0
+    pub ny: f32 = 0.0
+    pub nz: f32 = 0.0
+    pub want: f32 = 0.0
+}
+
+const TICK: f32 = 0.016666667
+const SUBSTEPS: u64 = 8
+const TOP_SPEED: f32 = 26.0
+
+struct Hit { n: V3, depth: f32 }
+
+@overflow(wrap)
+@inline fn cell_hash(x: i32, y: i32, z: i32, size: u64) -> u64 {
+    let h: i32 = x * 73856093 ^ y * 19349663 ^ z * 83492791
+    (h & 0x7fffffff).to_u64() % size
+}
+
+@inline fn cell_of(v: f32, inv: f32) -> i32 { std.f32.floor(v * inv).to_i32() }
+
+/// Runs one 60 Hz tick: scripts, broadphase, then eight position-based substeps.
+/// Touches nothing except the buffers it is handed, and allocates nothing at all.
+pub fn step(mut w: World, mut es: [Ent], mut heads: [i32], mut next: [i32], mut pairs: [Pair]) {
+    let n: u64 = w.count.to_u64()
+    w.time += TICK
+    scripts(mut w, mut es, n)
+    let np: u64 = broadphase(mut es, n, mut heads, mut next, mut pairs)
+    w.pairs = np.to_u32()
+    let h: f32 = TICK / SUBSTEPS.to_f32()
+    let touching: u32 = 0
+    for s in 0..SUBSTEPS {
+        integrate(w, mut es, n, h)
+        touching = solve(mut es, mut pairs, np)
+        velocities(mut es, n, h)
+        bounce(mut es, mut pairs, np)
+    }
+    w.contacts = touching
+    crowding(mut es, n, pairs, np)
+}
+
+fn scripts(mut w: World, mut es: [Ent], n: u64) {
+    for i in 0..n {
+        let e: Ent = es[i]
+        if e.kind == NONE { continue }
+        e.age += TICK
+        if e.script == SPIN {
+            e.yaw += e.p0 * TICK
+            e.tilt += e.p1 * TICK
+            if e.yaw > 6.2831853 { e.yaw -= 6.2831853 }
+        }
+        if e.script == BOB && w.grab != i.to_u32() + 1 {
+            e.y = e.homey + std.f32.sin(w.time * e.p0) * e.p1
+        }
+        if e.kind == BOX { e.pose() }
+        es[i] = e
+        if e.script == GEYSER { geyser(mut w, mut es, n, e) }
+        if e.script == MAGNET { magnet(mut es, n, i, e, w.time) }
+        if w.grab == i.to_u32() + 1 && e.is_dynamic() {
+            let to: V3 = v3(w.gx, w.gy, w.gz).sub(e.pos()).scale(14.0)
+            es[i].vx = to.x
+            es[i].vy = to.y
+            es[i].vz = to.z
+        }
+    }
+}
+
+/// Kicks any ball resting on the pad into the air.
+fn geyser(mut w: World, mut es: [Ent], n: u64, g: Ent) {
+    for j in 0..n {
+        let b: Ent = es[j]
+        if !b.is_dynamic() || b.kind != BALL { continue }
+        let near: bool = fabs(b.x - g.x) < g.p1 && fabs(b.z - g.z) < g.p1
+        if near && b.y - b.hx < g.y + g.hy + 0.12 && b.vy < 1.0 {
+            es[j].vy = g.p0 * (0.8 + 0.35 * rand(mut w.seed))
+            es[j].vx = -g.x * (0.35 + 0.5 * rand(mut w.seed))
+            es[j].vz = -g.z * (0.35 + 0.5 * rand(mut w.seed))
+        }
+    }
+}
+
+/// Pulls balls inward, with a slow pulse.
+fn magnet(mut es: [Ent], n: u64, me: u64, m: Ent, time: f32) {
+    let pulse: f32 = 1.0 + 0.35 * std.f32.sin(time * 2.2)
+    for j in 0..n {
+        let b: Ent = es[j]
+        if j == me || !b.is_dynamic() { continue }
+        let d: V3 = m.pos().sub(b.pos())
+        let l: f32 = d.len()
+        if l < 0.001 || l > m.p1 { continue }
+        let k: f32 = m.p0 * pulse * TICK / (l * (1.0 + 0.35 * l))
+        es[j].vx += d.x * k
+        es[j].vy += d.y * k
+        es[j].vz += d.z * k
+    }
+}
+
+fn reach(e: Ent) -> f32 { e.hx + 0.05 + e.vel().len() * TICK }
+
+fn broadphase(mut es: [Ent], n: u64, mut heads: [i32], mut next: [i32], mut pairs: [Pair]) -> u64 {
+    let biggest: f32 = 0.1
+    for i in 0..n {
+        if es[i].kind == BALL { biggest = fmax(biggest, fmin(reach(es[i]), 1.2)) }
+    }
+    let inv: f32 = 1.0 / (biggest * 2.0)
+    let size: u64 = heads.len()
+    let cap: u64 = pairs.len()
+    let np: u64 = 0
+    for i in 0..size { heads[i] = -1 }
+    for i in 0..n {
+        let e: Ent = es[i]
+        if e.kind != BALL { continue }
+        let cx: i32 = cell_of(e.x, inv)
+        let cy: i32 = cell_of(e.y, inv)
+        let cz: i32 = cell_of(e.z, inv)
+        let ri: f32 = reach(e)
+        // A 3x3x3 block can hash two cells to one bucket, so each bucket is matched by cell too.
+        for q in 0..27 {
+            let ox: i32 = cx + (q % 3).to_i32() - 1
+            let oy: i32 = cy + (q / 3 % 3).to_i32() - 1
+            let oz: i32 = cz + (q / 9).to_i32() - 1
+            let j: i32 = heads[cell_hash(ox, oy, oz, size)]
+            while j >= 0 {
+                let ju: u64 = j.to_u64()
+                j = next[ju]
+                let f: Ent = es[ju]
+                if !e.is_dynamic() && !f.is_dynamic() { continue }
+                if cell_of(f.x, inv) != ox || cell_of(f.y, inv) != oy || cell_of(f.z, inv) != oz { continue }
+                let d: V3 = e.pos().sub(f.pos())
+                let r: f32 = ri + reach(f)
+                if d.dot(d) < r * r && np < cap {
+                    pairs[np] = Pair { a: i.to_u32(), b: ju.to_u32() }
+                    np += 1
+                }
+            }
+        }
+        let c: u64 = cell_hash(cx, cy, cz, size)
+        next[i] = heads[c]
+        heads[c] = i.to_i32()
+    }
+    for k in 0..n {
+        let b: Ent = es[k]
+        if b.kind != BOX { continue }
+        let br: f32 = v3(b.hx, b.hy, b.hz).len()
+        for i in 0..n {
+            let e: Ent = es[i]
+            if e.kind != BALL || !e.is_dynamic() { continue }
+            let d: V3 = e.pos().sub(b.pos())
+            let r: f32 = reach(e)
+            if d.dot(d) > (br + r) * (br + r) { continue }
+            let out: bool = fabs(d.dot(b.ax())) > b.hx + r || fabs(d.dot(b.ay())) > b.hy + r || fabs(d.dot(b.az())) > b.hz + r
+            if !out && np < cap {
+                pairs[np] = Pair { a: i.to_u32(), b: k.to_u32() }
+                np += 1
+            }
+        }
+    }
+    np
+}
+
+fn integrate(w: World, mut es: [Ent], n: u64, h: f32) {
+    for i in 0..n {
+        let e: Ent = es[i]
+        if !e.is_dynamic() { continue }
+        if w.grab != i.to_u32() + 1 { e.vy -= w.gravity * h }
+        let sp: f32 = e.vel().len()
+        if sp > TOP_SPEED {
+            let k: f32 = TOP_SPEED / sp
+            e.vx *= k
+            e.vy *= k
+            e.vz *= k
+        }
+        e.sx = e.x
+        e.sy = e.y
+        e.sz = e.z
+        e.x += e.vx * h
+        e.y += e.vy * h
+        e.z += e.vz * h
+        es[i] = e
+    }
+}
+
+/// Where a ball overlaps a box: outward normal and penetration.
+pub fn ball_box(e: Ent, b: Ent) -> Hit {
+    let d: V3 = e.pos().sub(b.pos())
+    let ux: V3 = b.ax()
+    let uy: V3 = b.ay()
+    let uz: V3 = b.az()
+    let l: V3 = v3(d.dot(ux), d.dot(uy), d.dot(uz))
+    let c: V3 = v3(fmax(-b.hx, fmin(b.hx, l.x)), fmax(-b.hy, fmin(b.hy, l.y)), fmax(-b.hz, fmin(b.hz, l.z)))
+    let o: V3 = l.sub(c)
+    let q: f32 = o.len()
+    if q > 0.00001 {
+        let m: V3 = o.scale(1.0 / q)
+        return Hit { n: ux.scale(m.x).add(uy.scale(m.y)).add(uz.scale(m.z)), depth: e.hx - q }
+    }
+    // The centre is inside: leave by the nearest face.
+    let px: f32 = b.hx - fabs(l.x)
+    let py: f32 = b.hy - fabs(l.y)
+    let pz: f32 = b.hz - fabs(l.z)
+    if py <= px && py <= pz {
+        return Hit { n: uy.scale(if l.y < 0.0 { -1.0 } else { 1.0 }), depth: e.hx + py }
+    }
+    if px <= pz { return Hit { n: ux.scale(if l.x < 0.0 { -1.0 } else { 1.0 }), depth: e.hx + px } }
+    Hit { n: uz.scale(if l.z < 0.0 { -1.0 } else { 1.0 }), depth: e.hx + pz }
+}
+
+@inline fn inv_mass(e: Ent) -> f32 {
+    if e.is_dynamic() { 1.0 / (e.hx * e.hx * e.hx) } else { 0.0 }
+}
+
+fn solve(mut es: [Ent], mut pairs: [Pair], np: u64) -> u32 {
+    let touching: u32 = 0
+    for k in 0..np {
+        let p: Pair = pairs[k]
+        let ia: u64 = p.a.to_u64()
+        let ib: u64 = p.b.to_u64()
+        let a: Ent = es[ia]
+        let b: Ent = es[ib]
+        pairs[k].want = 0.0
+        if b.kind == BOX {
+            let hit: Hit = ball_box(a, b)
+            if hit.depth <= 0.0 { continue }
+            touching += 1
+            // Push out, then drag on whatever slid along the face.
+            let q: V3 = a.pos().add(hit.n.scale(hit.depth))
+            let moved: V3 = q.sub(v3(a.sx, a.sy, a.sz))
+            let slide: V3 = moved.sub(hit.n.scale(moved.dot(hit.n)))
+            q = q.sub(slide.scale(0.004))
+            es[ia].x = q.x
+            es[ia].y = q.y
+            es[ia].z = q.z
+            owe(mut pairs[k], hit.n, a.vel().dot(hit.n), a.bounce * b.bounce * 2.0)
+        } else {
+            let d: V3 = a.pos().sub(b.pos())
+            let r: f32 = a.hx + b.hx
+            let l2: f32 = d.dot(d)
+            if l2 >= r * r { continue }
+            touching += 1
+            let l: f32 = l2.sqrt()
+            let m: V3 = if l > 0.00001 { d.scale(1.0 / l) } else { v3(0.0, 1.0, 0.0) }
+            let wa: f32 = inv_mass(a)
+            let wb: f32 = inv_mass(b)
+            let push: f32 = (r - l) / (wa + wb)
+            let qa: V3 = a.pos().add(m.scale(push * wa))
+            let qb: V3 = b.pos().sub(m.scale(push * wb))
+            es[ia].x = qa.x
+            es[ia].y = qa.y
+            es[ia].z = qa.z
+            es[ib].x = qb.x
+            es[ib].y = qb.y
+            es[ib].z = qb.z
+            owe(mut pairs[k], m, a.vel().sub(b.vel()).dot(m), fmin(a.bounce, b.bounce))
+        }
+    }
+    touching
+}
+
+@inline fn owe(mut p: Pair, n: V3, speed: f32, e: f32) {
+    p.nx = n.x
+    p.ny = n.y
+    p.nz = n.z
+    if speed < -0.7 { p.want = -speed * fmin(e, 0.95) }
+}
+
+fn velocities(mut es: [Ent], n: u64, h: f32) {
+    let inv: f32 = 1.0 / h
+    for i in 0..n {
+        let e: Ent = es[i]
+        if !e.is_dynamic() { continue }
+        let falling: f32 = e.vy
+        let floored: bool = e.y < e.hx
+        if floored { e.y = e.hx }
+        e.vx = (e.x - e.sx) * inv
+        e.vy = (e.y - e.sy) * inv
+        e.vz = (e.z - e.sz) * inv
+        if floored {
+            if falling < -0.7 { e.vy = -falling * e.bounce }
+            e.vx *= 1.0 - 0.5 * h
+            e.vz *= 1.0 - 0.5 * h
+        }
+        // Rolled off the set: go back to where it started.
+        if e.x * e.x + e.z * e.z > 170.0 || e.y > 80.0 {
+            e.x = e.homex
+            e.y = e.homey
+            e.z = e.homez
+            e.vx = 0.0
+            e.vy = 0.0
+            e.vz = 0.0
+        }
+        es[i] = e
+    }
+}
+
+fn bounce(mut es: [Ent], mut pairs: [Pair], np: u64) {
+    for k in 0..np {
+        let p: Pair = pairs[k]
+        if p.want <= 0.0 { continue }
+        let ia: u64 = p.a.to_u64()
+        let ib: u64 = p.b.to_u64()
+        let a: Ent = es[ia]
+        let b: Ent = es[ib]
+        let m: V3 = v3(p.nx, p.ny, p.nz)
+        let wa: f32 = inv_mass(a)
+        let wb: f32 = inv_mass(b)
+        let other: V3 = if b.is_dynamic() { b.vel() } else { v3(0.0, 0.0, 0.0) }
+        let have: f32 = a.vel().sub(other).dot(m)
+        if have >= p.want { continue }
+        let j: f32 = (p.want - have) / (wa + wb)
+        es[ia].vx += m.x * j * wa
+        es[ia].vy += m.y * j * wa
+        es[ia].vz += m.z * j * wa
+        if b.is_dynamic() {
+            es[ib].vx -= m.x * j * wb
+            es[ib].vy -= m.y * j * wb
+            es[ib].vz -= m.z * j * wb
+        }
+    }
+}
+
+/// Sums which way each ball's neighbours lie. The renderer darkens that side.
+fn crowding(mut es: [Ent], n: u64, pairs: [Pair], np: u64) {
+    for i in 0..n {
+        es[i].sx = 0.0
+        es[i].sy = 0.0
+        es[i].sz = 0.0
+    }
+    for k in 0..np {
+        let ia: u64 = pairs[k].a.to_u64()
+        let ib: u64 = pairs[k].b.to_u64()
+        let a: Ent = es[ia]
+        let b: Ent = es[ib]
+        if b.kind == BOX { continue }
+        let d: V3 = b.pos().sub(a.pos())
+        let l2: f32 = fmax(d.dot(d), 0.0001)
+        let l: f32 = l2.sqrt()
+        let ka: f32 = b.hx * b.hx / (l2 * l) * 1.1
+        let kb: f32 = a.hx * a.hx / (l2 * l) * 1.1
+        es[ia].sx += d.x * ka
+        es[ia].sy += d.y * ka
+        es[ia].sz += d.z * ka
+        es[ib].sx -= d.x * kb
+        es[ib].sy -= d.y * kb
+        es[ib].sz -= d.z * kb
+    }
+}

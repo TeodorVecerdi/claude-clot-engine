@@ -1,0 +1,294 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8">
+<title>Clot engine</title>
+<meta name="claude:search" content="Clot is a small 3D engine with a built-in scene editor that runs in the browser. Drag balls and boxes around a physics scene, throw more in, change shapes, colours and behaviours in an inspector, and switch between a mixer, a Galton board, an avalanche and a glowing planetoid. Off-white and deep red, with glossy red balls. Also known as: game engine, physics sandbox, marble simulator, software renderer, WebAssembly demo.">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Instrument+Sans:wght@400;500;600&family=Young+Serif&display=swap">
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#efe9e1,#191416);--panel:light-dark(#faf7f2,#221b1e);--ink:light-dark(#241a1c,#f3eae4);--dim:light-dark(#6d5c5c,#b3a09e);--line:light-dark(#d9cec3,#3b2f33);--red:light-dark(#a80f24,#e0475c);--on:light-dark(#fff,#1d1013)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+html,body{height:100%}
+body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.45 "Instrument Sans",system-ui,sans-serif;display:grid;grid-template:auto minmax(0,1fr) auto/minmax(0,1fr) 320px;overflow:hidden}
+button,select,input{font:inherit;color:inherit}
+button,select{background:none;border:1px solid var(--line);border-radius:8px;min-height:40px;padding:0 13px;cursor:pointer}
+button:hover{border-color:var(--red)}
+:focus-visible{outline:2px solid var(--red);outline-offset:2px}
+button.on{background:var(--red);border-color:var(--red);color:var(--on)}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+@media(max-width:820px){html,body{height:auto}body{display:block;overflow:visible}}
+</style></head><body>
+<style>
+header{grid-column:1/-1;display:flex;flex-wrap:wrap;gap:8px 18px;align-items:center;padding:10px 16px;border-bottom:1px solid var(--line)}
+h1{font:400 27px/1 "Young Serif",Georgia,serif;margin:0;color:var(--red)}
+.set{display:flex;gap:6px;flex-wrap:wrap}.push{margin-left:auto}
+</style>
+<header>
+  <h1>Clot</h1>
+  <div class="set" id="scenes" role="group" aria-label="Scene"></div>
+  <div class="set push">
+    <button id="play">Pause</button><button id="step">Step</button><button id="again">Restart</button>
+    <button id="undo">Undo</button><button id="throw">Throw a ball</button>
+  </div>
+</header>
+<style>
+#view{position:relative;overflow:hidden;background:#d5cbc4;touch-action:none}
+#view canvas{position:absolute;inset:0;width:100%;height:100%;cursor:grab}
+#view canvas.over{cursor:pointer}#view canvas:active{cursor:grabbing}
+#say{position:absolute;left:14px;bottom:12px;margin:0;max-width:calc(100% - 28px);padding:7px 12px;border-radius:8px;background:rgb(30 18 20/.74);color:#fff;font-size:14px;pointer-events:none}
+#say:empty{display:none}
+@media(max-width:820px){#view{height:62vh;min-height:320px}}
+</style>
+<main id="view"><canvas id="c" aria-label="3D scene. Drag an object to move it, or drag the background to look around."></canvas>
+<p id="say" role="status">Starting the engine…</p></main>
+<style>
+aside{border-left:1px solid var(--line);background:var(--panel);overflow-y:auto;padding:14px 16px 24px}
+aside h2{font-size:15px;font-weight:600;margin:0 0 8px}
+aside section+section{margin-top:18px;padding-top:16px;border-top:1px solid var(--line)}
+#list{display:grid;gap:2px;max-height:214px;overflow-y:auto;margin:0 -6px}
+#list button{display:flex;gap:9px;align-items:center;text-align:left;border:0;min-height:34px;padding:0 8px;border-radius:6px}
+#list button:hover{background:var(--bg)}#list button.on{background:var(--red);color:var(--on)}
+#list i{width:13px;height:13px;flex:none;border:1px solid rgb(0 0 0/.25)}#list i.ball{border-radius:50%}
+#list small{margin-left:auto;opacity:.75;font-size:13px}
+.row{display:grid;grid-template-columns:92px 1fr;gap:10px;align-items:center;min-height:42px}
+.row>label,.row>span{color:var(--dim);font-size:14px}
+.row output{color:var(--ink);float:right;font-variant-numeric:tabular-nums}
+.three{display:grid;grid-template-columns:repeat(3,1fr);gap:6px}
+input[type=number]{width:100%;min-height:36px;border:1px solid var(--line);border-radius:7px;background:var(--bg);padding:0 6px;font-variant-numeric:tabular-nums}
+input[type=number]{appearance:textfield;-moz-appearance:textfield}input::-webkit-inner-spin-button{display:none}
+input[type=range]{width:100%;accent-color:var(--red);height:30px}
+input[type=color]{width:100%;height:36px;padding:3px;border:1px solid var(--line);border-radius:7px;background:var(--bg)}
+input[type=checkbox]{width:20px;height:20px;accent-color:var(--red)}
+select{width:100%;min-height:38px;background:var(--bg)}
+aside p{margin:0 0 8px;color:var(--dim);font-size:14px}
+footer{grid-column:1/-1;border-top:1px solid var(--line);padding:7px 16px;display:flex;flex-wrap:wrap;gap:2px 20px;font-size:13px;color:var(--dim);font-variant-numeric:tabular-nums}
+@media(max-width:820px){aside{border-left:0;border-top:1px solid var(--line)}input,select{font-size:16px}}
+</style>
+<aside>
+  <section><h2>Objects</h2><div id="list"></div></section>
+  <section id="insp"></section>
+  <section><h2>World</h2>
+    <div class="row"><label for="grav">Gravity <output id="gravo"></output></label><input id="grav" type="range" min="-10" max="25" step="0.1"></div>
+    <div class="row"><label for="night">Night <output id="nighto"></output></label><input id="night" type="range" min="0" max="1" step="0.01"></div>
+    <div class="row"><label for="speed">Speed <output id="speedo"></output></label><input id="speed" type="range" min="0.1" max="2" step="0.1" value="1"></div>
+  </section>
+  <section><h2>What this is</h2>
+    <p>The scenes, physics, scripts and every pixel in the view come from __KB__&nbsp;KB of WebAssembly written in <a href="https://github.com/anomalyco/blood" style="color:var(--red)">Blood</a>. The module imports nothing, so it can only touch the memory this page gives it.</p>
+    <p>There is no GPU involved. The frame is cut into bands and each core draws one. Resolution follows your machine's speed.</p>
+  </section>
+</aside>
+<footer id="stat"><span>Loading</span></footer>
+<script id="wasm" type="text/plain">__WASM__</script>
+<script>
+{
+const $=i=>document.getElementById(i), MAXE=1024, CAP=1500000, SH=512*512, AOC=128*128;
+const SCENES=['Mixer','Galton board','Avalanche','Planetoid'];
+const NAMES=[['Front wall','Back wall','Right wall','Left wall','Paddle','Lift','Geyser pad'],
+ ['Backboard','Glass','Upper back pane','Left chimney','Right chimney','Left post','Right post','Left funnel','Right funnel'],
+ ['Front wall','Back wall','Right wall','Left wall','Top chute','Middle chute','Bottom chute'],['Core']];
+const GROUPS={1:'Balls',2:'Big ball',3:'Pegs',4:'Lanterns',99:'Thrown'};
+const SCRIPTS=[['None'],['Spin','Turn speed','Roll speed'],['Bob','Rate','Height'],['Geyser','Kick','Reach'],['Magnet','Pull','Range']];
+const K={kind:0,flags:1,script:2,color:3,x:4,y:5,z:6,hx:7,vx:8,hy:11,hz:15,yaw:16,tilt:17,bounce:18,gloss:19,p0:20,p1:21,glow:22,group:23,homey:25};
+const W={count:0,pairs:2,contacts:3,time:4,gravity:5,night:6,sel:7,grab:8,gx:9,yaw:12,pitch:13,dist:14,tx:15,ty:16,tz:17,w:18,h:19};
+
+// One engine in memory. The page and each worker own a separate one.
+function boot(mod,cap){
+  const e=new WebAssembly.Instance(mod,{}).exports; e.__wasm_call_ctors?.();
+  const A=n=>{const p=e.blood_alloc(n,16)>>>0; if(!p) throw Error('Out of memory'); return p};
+  const E={e,cap,w:A(80),es:A(1024*128)};
+  E.phys=()=>Object.assign(E,{hd:A(16384),nx:A(4096),pr:A(16384*24)});
+  E.draw=()=>Object.assign(E,{px:A(cap*4),dp:A(cap*4),ids:A(cap*4),md:A(cap*2),mi:A(cap*2),sh:A(512*512*4),ao:A(65536)});
+  new Uint8Array(e.memory.buffer,E.w,80).fill(0);
+  E.render=(top,end)=>e.clot_render(E.w,E.es,1024,top,end,E.px,cap,E.dp,cap,E.ids,cap,E.md,cap/2,E.mi,cap/2,E.sh,512*512,E.ao,16384);
+  return E;
+}
+const workerSrc=boot.toString()+`
+let E;
+onmessage=({data:d})=>{ try{
+  if(d.mod){E=boot(d.mod,d.cap);E.draw();postMessage({ready:1});return}
+  const t=performance.now(),b=E.e.memory.buffer;
+  new Uint8Array(b,E.w,80).set(new Uint8Array(d.s,0,80));
+  new Uint8Array(b,E.es,d.s.byteLength-80).set(new Uint8Array(d.s,80));
+  E.render(d.top,d.end);
+  const n=(d.end-d.top)*d.w*4,o=d.top*d.w*4,m=E.e.memory.buffer;
+  const px=m.slice(E.px+o,E.px+o+n),ids=m.slice(E.ids+o,E.ids+o+n);
+  postMessage({px,ids,ms:performance.now()-t},[px,ids]);
+}catch(x){postMessage({error:String(x)})} }`;
+
+let mod,M,U,F,WU,WF,workers=[],bands=[],scene=0,playing=!matchMedia('(prefers-reduced-motion:reduce)').matches;
+let vw=640,vh=400,scale=.8,busy=false,ids=new Uint32Array(1),idw=1,idh=1,renderMs=16,physMs=0,acc=0,last=0,dirty=true,sel=0,undo=[],frames=0,fps=0,fpsAt=0,dead=false;
+const cv=$('c'),cx=cv.getContext('2d',{alpha:false});
+const views=()=>{const b=M.e.memory.buffer; if(U&&U.buffer===b) return;
+  U=new Uint32Array(b,M.es,MAXE*32);F=new Float32Array(b,M.es,MAXE*32);WU=new Uint32Array(b,M.w,20);WF=new Float32Array(b,M.w,20)};
+const say=t=>$('say').textContent=t;
+const guard=f=>{try{return f()}catch(x){dead=true;console.error(x);say('The engine stopped itself: '+x.message+'. Press Restart.')}};
+
+function newEngine(){M=boot(mod,16);M.phys();U=null;views();dead=false}
+function load(i){
+  if(dead) newEngine();
+  scene=i;sel=0;undo=[];acc=0;
+  guard(()=>M.e.clot_load(M.w,M.es,MAXE,i));views();
+  if(innerWidth<821) WF[W.dist]*=1.12;
+  $('scenes').querySelectorAll('button').forEach((b,k)=>{b.classList.toggle('on',k===i);b.setAttribute('aria-pressed',k===i)});
+  sync();list();inspect();dirty=true;
+}
+function sync(){$('grav').value=WF[W.gravity];$('night').value=WF[W.night];show()}
+function show(){$('gravo').value=WF[W.gravity].toFixed(1);$('nighto').value=Math.round(WF[W.night]*100)+'%';$('speedo').value=(+$('speed').value).toFixed(1)+'×'}
+
+function save(){const b=M.e.memory.buffer;undo.push([b.slice(M.w,M.w+80),b.slice(M.es,M.es+MAXE*128)]);if(undo.length>30)undo.shift();$('undo').disabled=false}
+function back(){const s=undo.pop();if(!s)return;const b=M.e.memory.buffer;
+  const cam=WF.slice(12,18);new Uint8Array(b,M.w,80).set(new Uint8Array(s[0]));new Uint8Array(b,M.es,MAXE*128).set(new Uint8Array(s[1]));WF.set(cam,12);WU[W.grab]=0;
+  pick(sel&&U[(sel-1)*32]?sel:0);sync();list()}
+
+const name=i=>{const g=U[i*32+K.group];if(GROUPS[g])return GROUPS[g]==='Big ball'?'Big ball':GROUPS[g].replace(/s$/,'')+(g===99?' ball':' '+(i+1));
+  const n=NAMES[scene][i];return n||(U[i*32]===2?(scene===1?'Divider ':'Box ')+(i+1):'Ball '+(i+1))};
+const hex=c=>'#'+(c&0xffffff).toString(16).padStart(6,'0');
+function list(){
+  const seen={},rows=[];
+  for(let i=0;i<WU[0];i++){const o=i*32;if(!U[o])continue;const g=U[o+K.group];
+    if(g&&g!==2){if(seen[g]){seen[g].n++;continue}rows.push(seen[g]={i,n:1,g})}else rows.push({i,n:1,g:0})}
+  $('list').innerHTML=rows.map(r=>`<button data-i="${r.i}" data-g="${r.g}"><i class="${U[r.i*32]===1?'ball':''}" style="background:${hex(U[r.i*32+3])}"></i>${r.g?GROUPS[r.g]:name(r.i)}${r.n>1?`<small>${r.n}</small>`:''}</button>`).join('');
+  mark();
+}
+function mark(){const g=sel?U[(sel-1)*32+K.group]:0;$('list').querySelectorAll('button').forEach(b=>b.classList.toggle('on',!!sel&&(+b.dataset.g?+b.dataset.g===g:+b.dataset.i===sel-1)))}
+function pick(id){sel=id;WU[W.sel]=id;mark();inspect();dirty=true}
+
+const num=(id,k,v,st=.1)=>`<input id="${id}" data-k="${k}" type="number" step="${st}" value="${+v.toFixed(2)}" aria-label="${id.slice(2)}">`;
+const range=(id,k,label,min,max,st,v)=>`<div class="row"><label for="${id}">${label} <output>${+v.toFixed(2)}</output></label><input id="${id}" data-k="${k}" type="range" min="${min}" max="${max}" step="${st}" value="${v}"></div>`;
+function inspect(){
+  const box=$('insp');
+  if(!sel){box.innerHTML='<h2>Inspector</h2><p>Click anything in the view to edit it. Drag it to move it.</p>';return}
+  const o=(sel-1)*32,ball=U[o]===1,s=U[o+K.script],S=SCRIPTS[s]||SCRIPTS[0],deg=180/Math.PI;
+  box.innerHTML=`<h2>${name(sel-1)}</h2>
+  <div class="row"><span>Position</span><div class="three">${num('i-x','x',F[o+4])}${num('i-y','y',F[o+5])}${num('i-z','z',F[o+6])}</div></div>`+
+  (ball?range('i-radius','hx','Radius',.08,1.5,.01,F[o+7]):
+  `<div class="row"><span>Half size</span><div class="three">${num('i-width','hx',F[o+7])}${num('i-height','hy',F[o+11])}${num('i-depth','hz',F[o+15])}</div></div>`+
+  range('i-turn','yaw','Turn',-180,180,1,((F[o+16]*deg+540)%360)-180)+range('i-roll','tilt','Roll',-90,90,1,F[o+17]*deg))+
+  range('i-bounce','bounce','Bounce',0,.95,.01,F[o+18])+range('i-gloss','gloss','Gloss',0,1,.01,F[o+19])+
+  (ball?range('i-glow','glow','Glow',0,3,.05,F[o+22]):'')+
+  `<div class="row"><label for="i-color">Colour</label><input id="i-color" type="color" data-k="color" value="${hex(U[o+3])}"></div>`+
+  (ball?`<div class="row"><label for="i-dyn">Falls</label><input id="i-dyn" type="checkbox" data-k="dyn" ${U[o+1]&1?'checked':''}></div>`:'')+
+  `<div class="row"><label for="i-script">Script</label><select id="i-script" data-k="script">${SCRIPTS.map((x,i)=>`<option value="${i}" ${i===s?'selected':''}>${x[0]}</option>`).join('')}</select></div>`+
+  (S[1]?range('i-p0','p0',S[1],s===1?-8:0,s===4?80:20,.05,F[o+20])+range('i-p1','p1',S[2],s===1?-8:0,s===4?20:5,.05,F[o+21]):'')+
+  `<div class="set" style="margin-top:8px"><button data-do="copy">Duplicate</button><button data-do="kill">Delete</button></div>`;
+}
+let editing=0;
+$('insp').addEventListener('input',ev=>{
+  const t=ev.target,k=t.dataset.k;if(!k||!sel)return;const o=(sel-1)*32;
+  if(!editing){save();editing=1}
+  if(k==='color')U[o+3]=parseInt(t.value.slice(1),16);
+  else if(k==='dyn')U[o+1]=t.checked?U[o+1]|1:U[o+1]&~1;
+  else if(k==='script'){const s=U[o+2]=+t.value;const d=[[0,0],[1.2,0],[1.5,.5],[10,.8],[26,10]][s];F[o+20]=d[0];F[o+21]=d[1];F[o+25]=F[o+5]}
+  else{let v=parseFloat(t.value);if(!isFinite(v))return;
+    if('xyz'.includes(k))v=Math.max(-40,Math.min(40,v));
+    if(/^h[xyz]$/.test(k))v=Math.max(.02,Math.min(20,v));
+    if(k==='yaw'||k==='tilt')v*=Math.PI/180;
+    F[o+K[k]]=v;if(k==='y')F[o+K.homey]=v;
+    if(k==='yaw'||k==='tilt')guard(()=>M.e.clot_pose(M.es,MAXE,sel-1));
+    const out=t.closest('.row').querySelector('output');if(out)out.value=t.value}
+  dirty=true;
+});
+$('insp').addEventListener('change',ev=>{editing=0;if(ev.target.dataset.k==='script')inspect();list()});
+$('insp').addEventListener('click',ev=>{const d=ev.target.dataset.do;if(!d||!sel)return;save();const o=(sel-1)*32;
+  if(d==='kill'){U[o]=0;WU[W.grab]=0;pick(0)}
+  else{let i=0;while(i<MAXE&&U[i*32])i++;if(i===MAXE){undo.pop();say('The world is full at 1,024 objects.');return}
+    U.copyWithin(i*32,o,o+32);F[i*32+5]+=F[o+7]*2+.1;F[i*32+25]=F[i*32+5];if(i>=WU[0])WU[0]=i+1;pick(i+1)}
+  list()});
+$('list').addEventListener('click',ev=>{const b=ev.target.closest('button');if(b)pick(+b.dataset.i+1)});
+
+for(const [id,k] of [['grav','gravity'],['night','night']])$(id).addEventListener('input',e=>{WF[W[k]]=+e.target.value;show();dirty=true});
+$('speed').addEventListener('input',show);
+$('scenes').innerHTML=SCENES.map((s,i)=>`<button data-s="${i}">${s}</button>`).join('');
+$('scenes').addEventListener('click',e=>{const s=e.target.dataset.s;if(s)load(+s)});
+const setPlay=p=>{playing=p;$('play').textContent=p?'Pause':'Play';$('play').classList.toggle('on',!p)};
+$('play').onclick=()=>setPlay(!playing);
+$('step').onclick=()=>{setPlay(false);tick();dirty=true;if(sel)inspect()};
+$('again').onclick=()=>load(scene);$('undo').onclick=back;
+let mx=.5,my=.45;
+function toss(){save();guard(()=>M.e.clot_throw(M.w,M.es,MAXE,mx*vw,my*vh));views();list();dirty=true}
+$('throw').onclick=()=>{mx=.5;my=.5;toss()};
+addEventListener('keydown',e=>{if(/INPUT|SELECT/.test(e.target.tagName)&&e.target.type!=='range')return;
+  if((e.ctrlKey||e.metaKey)&&e.key==='z'){e.preventDefault();back()}
+  else if(e.ctrlKey||e.metaKey||e.altKey)return;
+  else if(e.key===' '&&e.target.tagName!=='BUTTON'){e.preventDefault();toss()}
+  else if(e.key==='p')setPlay(!playing);
+  else if((e.key==='Delete'||e.key==='Backspace')&&sel)$('insp').querySelector('[data-do=kill]').click()});
+
+// Pointer: drag an object to move it, drag anything else to orbit.
+const pts=new Map();let mode='',pend=0,moved=0,pinch=0;
+const at=e=>{const r=cv.getBoundingClientRect();return[(e.clientX-r.left)/r.width,(e.clientY-r.top)/r.height]};
+const under=(u,v)=>{const x=Math.floor(u*idw),y=Math.floor(v*idh);return x<0||y<0||x>=idw||y>=idh?0:ids[y*idw+x]||0};
+const drag=()=>{guard(()=>M.e.clot_drag(M.w,M.es,MAXE,sel-1,mx*vw,my*vh));views();
+  const o=(sel-1)*32;if(!playing&&U[o+1]&1){F[o+4]=WF[9];F[o+5]=WF[10];F[o+6]=WF[11]}dirty=true};
+cv.addEventListener('contextmenu',e=>e.preventDefault());
+cv.addEventListener('pointerdown',e=>{cv.setPointerCapture(e.pointerId);[mx,my]=at(e);pts.set(e.pointerId,[e.clientX,e.clientY]);moved=0;if($('say').textContent)say('');
+  if(pts.size===2){mode='pinch';WU[W.grab]=0;pinch=0;return}
+  if(e.button===2||e.shiftKey){mode='pan';return}
+  pend=under(mx,my);mode=pend?'maybe':'orbit'});
+cv.addEventListener('pointermove',e=>{const p=pts.get(e.pointerId);[mx,my]=at(e);
+  if(!p){cv.classList.toggle('over',!!under(mx,my));return}
+  const dx=e.clientX-p[0],dy=e.clientY-p[1];p[0]=e.clientX;p[1]=e.clientY;moved+=Math.abs(dx)+Math.abs(dy);
+  if(mode==='maybe'&&moved>5){save();pick(pend);WU[W.grab]=pend;mode='grab'}
+  if(mode==='grab')drag();
+  if(mode==='orbit'){WF[W.yaw]-=dx*.006;WF[W.pitch]=Math.max(.02,Math.min(1.45,WF[W.pitch]+dy*.005))}
+  if(mode==='pan'){const k=WF[W.dist]*.0012,c=Math.cos(WF[W.yaw]),s=Math.sin(WF[W.yaw]);WF[W.tx]-=dx*k*c;WF[W.tz]+=dx*k*s;WF[W.ty]=Math.max(0,Math.min(14,WF[W.ty]+dy*k))}
+  if(mode==='pinch'&&pts.size===2){const[a,b]=[...pts.values()],d=Math.hypot(a[0]-b[0],a[1]-b[1]);if(pinch)zoom(pinch/d);pinch=d}
+  dirty=true});
+const up=e=>{if(!pts.delete(e.pointerId))return;if(mode==='maybe')pick(pend);else if(mode==='orbit'&&moved<5&&sel)pick(0);
+  if(mode==='grab')inspect();WU[W.grab]=0;if(!pts.size)mode='';dirty=true};
+cv.addEventListener('pointerup',up);cv.addEventListener('pointercancel',up);
+cv.addEventListener('dblclick',()=>toss());
+const zoom=k=>{WF[W.dist]=Math.max(4,Math.min(45,WF[W.dist]*k));dirty=true};
+cv.addEventListener('wheel',e=>{e.preventDefault();zoom(Math.exp(Math.max(-60,Math.min(60,e.deltaY))*.0018))},{passive:false});
+
+function tick(){if(dead)return;const t=performance.now();guard(()=>M.e.clot_step(M.w,M.es,MAXE,M.hd,4096,M.nx,MAXE,M.pr,16384));views();physMs+=(performance.now()-t-physMs)*.08}
+function size(){const r=cv.getBoundingClientRect();let w=r.width*scale,h=r.height*scale;const k=Math.min(1,Math.sqrt((CAP-4000)/(w*h)));
+  vw=Math.max(64,Math.round(w*k/2)*2);vh=Math.max(48,Math.round(h*k/2)*2)}
+function draw(){
+  busy=true;dirty=false;size();WU[W.w]=vw;WU[W.h]=vh;
+  const n=workers.length,b=M.e.memory.buffer,len=80+WU[0]*128,w=vw,h=vh,t0=performance.now();
+  // Rows go to workers in proportion to how fast each got through its last band.
+  const tot=workers.reduce((s,q)=>s+q.rate,0);let y=0,left=n;const got=[];
+  workers.forEach((q,i)=>{const end=i===n-1?h:Math.min(h,y+Math.max(4,Math.round(h*q.rate/tot))),top=Math.min(y,h);y=end;
+    q.done=d=>{if(d.error){dead=true;say('The renderer stopped itself: '+d.error+'. Reload the page.');return}
+      if(end>top)q.rate=q.rate*.7+.3*(end-top)/Math.max(d.ms,.5);
+      got.push([top,end,d]);if(--left)return;
+      if(cv.width!==w||cv.height!==h){cv.width=w;cv.height=h}
+      if(ids.length!==w*h)ids=new Uint32Array(w*h);idw=w;idh=h;
+      for(const[a,z,g]of got)if(z>a){cx.putImageData(new ImageData(new Uint8ClampedArray(g.px),w,z-a),0,a);ids.set(new Uint32Array(g.ids),a*w)}
+      renderMs+=(performance.now()-t0-renderMs)*.12;frames++;busy=false;adapt()};
+    const s=new Uint8Array(len);s.set(new Uint8Array(b,M.w,80));s.set(new Uint8Array(b,M.es,len-80),80);
+    q.w.postMessage({s:s.buffer,w,top,end},[s.buffer])});
+}
+let hold=0;
+function adapt(){if(++hold<24)return;const top=Math.min(devicePixelRatio||1,1.6);
+  if(renderMs>17&&scale>.34){scale=Math.max(.34,scale*Math.max(.7,Math.sqrt(14/renderMs)));hold=0}
+  else if(renderMs<9.5&&scale<top){scale=Math.min(top,scale*1.12);hold=0}}
+function frame(t){
+  requestAnimationFrame(frame);
+  if(playing&&!dead){acc+=Math.min(t-last,60)*+$('speed').value;let n=0;while(acc>=16.667&&n++<5){tick();acc-=16.667;dirty=true}if(n>5)acc=0}
+  last=t;
+  if(dirty&&!busy&&!dead)draw();
+  if(t-fpsAt>500){fps=frames*1000/(t-fpsAt);frames=0;fpsAt=t;let live=0;for(let i=0;i<WU[0];i++)if(U[i*32])live++;
+    $('stat').innerHTML=[playing?Math.round(fps)+' fps':'Paused',live+' objects',WU[W.contacts]+' contacts','Physics '+physMs.toFixed(2)+' ms','Render '+renderMs.toFixed(1)+' ms on '+workers.length+(workers.length>1?' cores':' core'),vw+' × '+vh].map(s=>`<span>${s}</span>`).join('');
+    $('undo').disabled=!undo.length}
+}
+async function start(d){
+  mod=await WebAssembly.compile(Uint8Array.from(atob($('wasm').textContent.trim()),c=>c.charCodeAt(0)));
+  newEngine();
+  const url=URL.createObjectURL(new Blob([workerSrc],{type:'text/javascript'}));
+  const n=Math.max(1,Math.min(10,(navigator.hardwareConcurrency||4)-1));
+  await Promise.all(Array.from({length:n},()=>new Promise((ok,no)=>{const q={w:new Worker(url),rate:1};
+    q.w.onerror=e=>no(Error(e.message||'worker blocked'));q.w.onmessage=e=>{if(e.data.ready){workers.push(q);ok()}else if(q.done)q.done(e.data);else no(Error(e.data.error))};
+    q.w.postMessage({mod,cap:CAP})})));
+  setPlay(d.playing??playing);load(d.scene??0);
+  say('Drag a ball to pick it up. Drag the floor to look around. Double-click to throw.');setTimeout(()=>say(''),7000);
+  new ResizeObserver(()=>dirty=true).observe($('view'));
+  window.claude?.hot?.snapshot(()=>({scene,playing}));
+  window.clot={load,get stats(){return{fps,renderMs,physMs,scale,vw,vh,dead,workers:workers.length}},pick,get U(){return U},get F(){return F},get WF(){return WF},get WU(){return WU},under};
+  requestAnimationFrame(t=>{last=fpsAt=t;frame(t)});
+}
+const go=d=>start(d||{}).catch(x=>{console.error(x);say('Could not start the engine: '+x.message)});
+window.claude?.hot?.ready?window.claude.hot.ready(go):go(window.claude?.hot?.data);
+}
+</script></body></html>
