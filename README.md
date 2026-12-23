@@ -51,7 +51,7 @@ Blood 0.0.19 emits `getelementptr nuw` for wasm32, which Clang 18 and older reje
 - **Isolation.** The module has no imports, and the engine's own code uses no unsafe services or raw pointers. Blood's bounds and overflow checks stay on in release builds, so a bug stops the engine rather than corrupting memory.
 - **Threads.** Each web worker has its own copy of the engine and draws one horizontal band. Bands are resized according to how fast each worker finished its last one.
 - **Resolution** drops or rises to keep a frame near 60 fps.
-- **Layout check.** The page reads entities by hand-written offsets. At startup the engine writes a known number into each field, and the page refuses to run if any has moved.
+- **Layout check.** The page reads entities by hand-written offsets. At startup the engine writes a known number into each field, and the page refuses to run if any has moved. The offsets live in two tables, and `tools/pack.mjs` fails the build if any other line spells one out.
 - **Determinism.** A scene replayed from its seed gives bit-identical positions. There's a test for it.
 
 ## Limits
