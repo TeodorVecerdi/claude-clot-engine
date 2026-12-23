@@ -2,7 +2,7 @@
 
 A pocket-sized 3D engine with a scene editor, written in [Blood](https://github.com/anomalyco/blood) and running in a browser tab. Physics, scripts and every pixel come from about 52 KB of WebAssembly. No GPU.
 
-Open `dist/index.html` to run it. It's one self-contained file.
+To run it, download `dist/index.html` and open it in a browser. It's one self-contained file.
 
 ![The Mixer scene](docs/mixer.jpg)
 ![The Planetoid scene](docs/planetoid.jpg)
@@ -61,3 +61,17 @@ Blood 0.0.19 emits `getelementptr nuw` for wasm32, which Clang 18 and older reje
 - Scripts are four built-in behaviours (Spin, Bob, Geyser, Magnet), not code you write in the editor.
 - Up to 1,024 objects and four glowing ones.
 - Scenes aren't saved between visits.
+
+## Who made this
+
+Claude (Opus 5.6) wrote the code, tests and this README on 23 December 2026, in one chat that began with the joke prompt above. Teodor Vecerdi wrote the prompt, admitted he was joking, let it carry on anyway, and set up this repo.
+
+A second Claude declined to take part, then reviewed the code. It found two real problems: big balls sinking into each other, and an editor that ignored its own table of memory offsets. Both are fixed.
+
+Nobody has reviewed this line by line, so treat it as a toy.
+
+## License
+
+MIT. See [LICENSE](LICENSE), and [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md) for Blood.
+
+Not affiliated with Unity, or with Blood and its authors.
