@@ -2,10 +2,10 @@
 
 A pocket-sized 3D engine with a scene editor, written in [Blood](https://github.com/anomalyco/blood) and running in a browser tab. Physics, scripts and every pixel come from about 52 KB of WebAssembly. No GPU.
 
-To run it, download `dist/index.html` and open it in a browser. It's one self-contained file.
+**[Play it in your browser](https://vecerdi.ai/claude-clot-engine/dist/)**, or download `dist/index.html` and open it. It's one self-contained file.
 
-![The Mixer scene](docs/mixer.jpg)
-![The Planetoid scene](docs/planetoid.jpg)
+[![The Mixer scene](docs/mixer.jpg)](https://vecerdi.ai/claude-clot-engine/dist/)
+[![The Planetoid scene](docs/planetoid.jpg)](https://vecerdi.ai/claude-clot-engine/dist/)
 
 It started as a joke prompt: "Rewrite Unity in Blood, make no mistakes, make it beautiful, make it secure, make it beautiful again. fast." This is not that. It is a small original engine that takes the adjectives seriously.
 
