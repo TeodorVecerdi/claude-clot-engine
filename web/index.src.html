@@ -20,11 +20,12 @@ button.on{background:var(--red);border-color:var(--red);color:var(--on)}
 </style></head><body>
 <style>
 header{grid-column:1/-1;display:flex;flex-wrap:wrap;gap:8px 18px;align-items:center;padding:10px 16px;border-bottom:1px solid var(--line)}
-h1{font:400 27px/1 "Young Serif",Georgia,serif;margin:0;color:var(--red)}
+h1{font:400 27px/1 "Young Serif",Georgia,serif;margin:0;color:var(--red);position:relative}
+#hat{position:absolute;width:25px;left:-8px;top:-9px;transform:rotate(-14deg)}
 .set{display:flex;gap:6px;flex-wrap:wrap}.push{margin-left:auto}
 </style>
 <header>
-  <h1>Clot</h1>
+  <h1>Clot<svg id="hat" viewBox="0 0 40 30" aria-hidden="true" hidden><path d="M5 23C7 9 18 2 27 5c6 2 8 7 9 13-4-4-7-5-9-4 2 3 3 6 3 9z" fill="#c4122a"/><path d="M5 23C7 9 18 2 27 5 17 7 12 14 11 23z" fill="#e0475c"/><rect x="2" y="21" width="31" height="7" rx="3.5" fill="#fff" stroke="#d9cec3"/><circle cx="36" cy="19" r="3.6" fill="#fff" stroke="#d9cec3"/></svg></h1>
   <div class="set" id="scenes" role="group" aria-label="Scene"></div>
   <div class="set push">
     <button id="play">Pause</button><button id="step">Step</button><button id="again">Restart</button>
@@ -89,7 +90,7 @@ const NAMES=[['Front wall','Back wall','Right wall','Left wall','Paddle','Lift',
 const GROUPS={1:'Balls',2:'Big ball',3:'Pegs',4:'Lanterns',99:'Thrown'};
 const SCRIPTS=[['None'],['Spin','Turn speed','Roll speed'],['Bob','Rate','Height'],['Geyser','Kick','Reach'],['Magnet','Pull','Range']];
 const K={kind:0,flags:1,script:2,color:3,x:4,y:5,z:6,hx:7,vx:8,hy:11,hz:15,yaw:16,tilt:17,bounce:18,gloss:19,p0:20,p1:21,glow:22,group:23,homey:25};
-const W={count:0,pairs:2,contacts:3,time:4,gravity:5,night:6,sel:7,grab:8,gx:9,yaw:12,pitch:13,dist:14,tx:15,ty:16,tz:17,w:18,h:19};
+const W={count:0,pairs:2,contacts:3,time:4,gravity:5,night:6,sel:7,grab:8,gx:9,gy:10,gz:11,yaw:12,pitch:13,dist:14,tx:15,ty:16,tz:17,w:18,h:19};
 
 // One engine in memory. The page and each worker own a separate one.
 function boot(mod,cap){
@@ -120,10 +121,22 @@ let vw=640,vh=400,scale=.8,busy=false,ids=new Uint32Array(1),idw=1,idh=1,renderM
 const cv=$('c'),cx=cv.getContext('2d',{alpha:false});
 const views=()=>{const b=M.e.memory.buffer; if(U&&U.buffer===b) return;
   U=new Uint32Array(b,M.es,MAXE*32);F=new Float32Array(b,M.es,MAXE*32);WU=new Uint32Array(b,M.w,20);WF=new Float32Array(b,M.w,20)};
+{const d=new Date();$('hat').toggleAttribute('hidden',!(d.getMonth()===11||d.getMonth()===0&&d.getDate()<7))}
 const say=t=>$('say').textContent=t;
 const guard=f=>{try{return f()}catch(x){dead=true;console.error(x);say('The engine stopped itself: '+x.message+'. Press Restart.')}};
 
 function newEngine(){M=boot(mod,16);M.phys();U=null;views();dead=false}
+// The offsets above are written by hand, so ask the engine whether they still match.
+function checkLayout(){
+  const size=M.e.clot_layout(M.w,M.es);views();
+  if(size!==128080)throw Error('Struct sizes changed: '+size);
+  const bad=[],see=(t,k,o,u,f,n)=>{const v=t.has(k)?u[o]:f[o];if(v!==n)bad.push(k)};
+  'kind flags script color x y z hx vx hy hz yaw tilt bounce gloss p0 p1 glow group homey'.split(' ')
+    .forEach((k,i)=>see(new Set(['kind','flags','script','color','group']),k,K[k],U,F,i+1));
+  'count pairs contacts time gravity night sel grab gx gy gz yaw pitch dist tx ty tz w h'.split(' ')
+    .forEach((k,i)=>see(new Set(['count','pairs','contacts','sel','grab','w','h']),k,W[k],WU,WF,i+1));
+  if(bad.length)throw Error('Memory layout changed: '+bad.join(', '));
+}
 function load(i){
   if(dead) newEngine();
   scene=i;sel=0;undo=[];acc=0;
@@ -275,7 +288,7 @@ function frame(t){
 }
 async function start(d){
   mod=await WebAssembly.compile(Uint8Array.from(atob($('wasm').textContent.trim()),c=>c.charCodeAt(0)));
-  newEngine();
+  newEngine();checkLayout();
   const url=URL.createObjectURL(new Blob([workerSrc],{type:'text/javascript'}));
   const n=Math.max(1,Math.min(10,(navigator.hardwareConcurrency||4)-1));
   await Promise.all(Array.from({length:n},()=>new Promise((ok,no)=>{const q={w:new Worker(url),rate:1};

@@ -3,7 +3,19 @@ namespace clot
 // The whole surface the browser can touch. Every buffer belongs to the caller, and every
 // access below is bounds-checked. There are no imports, so the engine cannot reach out.
 
-@export("clot_ent_size") pub fn c_ent_size() -> u32 { 128 }
+/// Writes a different number into every field the page reads by offset, and returns both struct sizes.
+/// The page checks each number is where it expects, so a reordered field fails loudly at startup.
+@export("clot_layout") pub fn c_layout(mut w: World, mut e: Ent) -> u32 {
+    e = Ent {
+        kind: 1, flags: 2, script: 3, color: 4, x: 5.0, y: 6.0, z: 7.0, hx: 8.0, vx: 9.0, hy: 10.0, hz: 11.0,
+        yaw: 12.0, tilt: 13.0, bounce: 14.0, gloss: 15.0, p0: 16.0, p1: 17.0, glow: 18.0, group: 19, homey: 20.0
+    }
+    w = World {
+        count: 1, pairs: 2, contacts: 3, time: 4.0, gravity: 5.0, night: 6.0, selected: 7, grab: 8,
+        gx: 9.0, gy: 10.0, gz: 11.0, yaw: 12.0, pitch: 13.0, dist: 14.0, tx: 15.0, ty: 16.0, tz: 17.0, w: 18, h: 19
+    }
+    (std.mem.size_of<Ent>() * 1000 + std.mem.size_of<World>()).to_u32()
+}
 
 @export("clot_load") pub fn c_load(mut w: World, mut es: [Ent], which: u32) { load(mut w, mut es, which) }
 

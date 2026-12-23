@@ -132,3 +132,27 @@ test "a full frame never touches the heap" {
         frame_without_heap(mut r.w, mut r.es, mut r.heads, mut r.next, mut r.pairs, mut px, mut depth, mut ids, mut mdepth, mut mids, mut map, mut ao)
     }
 }
+
+/// Two overlapping balls of radius `r`, slid across the grid so every cell alignment gets a turn.
+fn worst_gap(r: f32, speed: f32) -> f32 {
+    let worst: f32 = 1000.0
+    for k in 0..40 {
+        let g: Rig = rig(3)
+        for i in 0..g.es.len() { g.es[i] = Ent {} }
+        g.w = World { gravity: 0.0 }
+        let x: f32 = k.to_f32() * 0.11 - 2.0
+        let _ = spawn(mut g.w, mut g.es, Ent { kind: BALL, flags: DYNAMIC, x: x, y: 8.0, vx: speed, hx: r, bounce: 0.0 })
+        let _ = spawn(mut g.w, mut g.es, Ent { kind: BALL, flags: DYNAMIC, x: x + r * 1.85, y: 8.0, vx: -speed, hx: r, bounce: 0.0 })
+        g.run(3)
+        worst = fmin(worst, g.es[1].x - g.es[0].x)
+    }
+    worst
+}
+
+test "balls of every size the editor allows push apart, wherever they are" {
+    assert worst_gap(0.08, 0.0) > 0.159
+    assert worst_gap(0.85, 0.0) > 1.69
+    assert worst_gap(1.5, 0.0) > 2.99
+    assert worst_gap(1.5, 26.0) > 2.99
+    assert worst_gap(4.0, 0.0) > 7.99
+}

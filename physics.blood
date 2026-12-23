@@ -101,12 +101,15 @@ fn magnet(mut es: [Ent], n: u64, me: u64, m: Ent, time: f32) {
     }
 }
 
-fn reach(e: Ent) -> f32 { e.hx + 0.05 + e.vel().len() * TICK }
+/// How far a ball's surface can get this tick. `integrate` caps speed, so this does too;
+/// otherwise one hard yank would inflate every grid cell.
+fn reach(e: Ent) -> f32 { e.hx + 0.05 + fmin(e.vel().len(), TOP_SPEED) * TICK }
 
 fn broadphase(mut es: [Ent], n: u64, mut heads: [i32], mut next: [i32], mut pairs: [Pair]) -> u64 {
+    // A cell must span the two largest reaches, or neighbours can hide two cells apart.
     let biggest: f32 = 0.1
     for i in 0..n {
-        if es[i].kind == BALL { biggest = fmax(biggest, fmin(reach(es[i]), 1.2)) }
+        if es[i].kind == BALL { biggest = fmax(biggest, reach(es[i])) }
     }
     let inv: f32 = 1.0 / (biggest * 2.0)
     let size: u64 = heads.len()

@@ -464,7 +464,9 @@ fn surface(m: Mood, map: [f32], ao: [f32], e: Ent, p: V3, d: V3) -> V3 {
     let h2: f32 = h * h
     let h8: f32 = h2 * h2 * h2 * h2
     let h64: f32 = h8 * h8 * h8 * h8 * h8 * h8 * h8 * h8
-    c = c.add(m.sun.scale(h64 * h8 * lit * e.gloss * 1.6))
+    // A box only glints along its bevel, thinner than a pixel, where it would break into dots.
+    let glint: f32 = if e.kind == BALL { 1.6 } else { 0.15 }
+    c = c.add(m.sun.scale(h64 * h8 * lit * e.gloss * glint))
     for i in 0..m.n {
         let to: V3 = m.lamps[i].p.sub(p)
         let s: f32 = sat(r.dot(to.norm()))
