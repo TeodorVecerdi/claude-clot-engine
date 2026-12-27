@@ -409,6 +409,35 @@ fn ghost(m: Mood, e: Ent, p: V3) -> V3 {
     base.mul(light)
 }
 
+/// One sample of the half-size mirrored view.
+fn mirror_at(m: Mood, es: [Ent], half: Eye, x: u64, y: u64, at: u64, mdepth: [f32], mids: [u32]) -> V3 {
+    let id: u32 = mids[at]
+    if id == 0 { return m.back }
+    let v: V3 = half.o.add(half.ray(x.to_f32(), y.to_f32()).scale(mdepth[at]))
+    ghost(m, es[id.to_u64() - 1], v3(v.x, -v.y, v.z))
+}
+
+/// What the floor mirrors at a full-size pixel. Where the four nearest samples show different
+/// things they are blended, or the edge of a bright lamp comes out in blocks.
+fn mirrored(m: Mood, es: [Ent], half: Eye, x: u64, y: u64, mw: u64, mh: u64, mdepth: [f32], mids: [u32]) -> V3 {
+    let ax: u64 = x / 2
+    let ay: u64 = y / 2
+    let bx: u64 = if x % 2 == 0 { ax.saturating_sub(1) } else { std.num.min(ax + 1, mw - 1) }
+    let by: u64 = if y % 2 == 0 { ay.saturating_sub(1) } else { std.num.min(ay + 1, mh - 1) }
+    let aa: u64 = ay * mw + ax
+    let ba: u64 = ay * mw + bx
+    let ab: u64 = by * mw + ax
+    let bb: u64 = by * mw + bx
+    let near: V3 = mirror_at(m, es, half, ax, ay, aa, mdepth, mids)
+    let id: u32 = mids[aa]
+    if mids[ba] == id && mids[ab] == id && mids[bb] == id { return near }
+    // A pixel sits a quarter of the way from its own sample to the next, in each direction.
+    near.scale(0.5625)
+        .add(mirror_at(m, es, half, bx, ay, ba, mdepth, mids).scale(0.1875))
+        .add(mirror_at(m, es, half, ax, by, ab, mdepth, mids).scale(0.1875))
+        .add(mirror_at(m, es, half, bx, by, bb, mdepth, mids).scale(0.0625))
+}
+
 /// Colour of an entity at `p`, seen along `d`.
 fn surface(m: Mood, map: [f32], ao: [f32], e: Ent, p: V3, d: V3) -> V3 {
     let base: V3 = rgb(e.color)
@@ -528,7 +557,9 @@ pub fn render(w: World, es: [Ent], top: u64, end: u64, mut px: [u32], mut depth:
     // The floor is only faintly mirrored, so its view is traced at half size.
     let half: Eye = Eye { k: c.k * 2.0, hw: c.hw * 0.5, hh: c.hh * 0.5, ..c }
     let mw: u64 = (wd + 1) / 2
-    raster(w, es, half, true, mw, y0 / 2, (y1 + 1) / 2, mut mdepth, mut mids)
+    let mh: u64 = (hd + 1) / 2
+    // One spare row either side, because `mirrored` blends with the rows next door.
+    raster(w, es, half, true, mw, (y0 / 2).saturating_sub(1), std.num.min((y1 + 1) / 2 + 1, mh), mut mdepth, mut mids)
     raster(w, es, c, false, wd, y0, y1, mut depth, mut ids)
     for y in y0..y1 {
         let row: u64 = y * wd
@@ -551,13 +582,7 @@ pub fn render(w: World, es: [Ent], top: u64, end: u64, mut px: [u32], mut depth:
                         let f: V3 = floor_color(m, map, ao, p)
                         let q: f32 = 1.0 + u.y
                         let fres: f32 = 0.07 + 0.5 * q * q * q * q
-                        let mat: u64 = y / 2 * mw + x / 2
-                        let mid: u32 = mids[mat]
-                        let see: V3 = if mid > 0 {
-                            let hd: V3 = half.ray((x / 2).to_f32(), (y / 2).to_f32())
-                            let v: V3 = c.o.add(hd.scale(mdepth[mat]))
-                            ghost(m, es[mid.to_u64() - 1], v3(v.x, -v.y, v.z))
-                        } else { m.back }
+                        let see: V3 = mirrored(m, es, half, x, y, mw, mh, mdepth, mids)
                         col = f.mix(see, fres).mix(m.back, fade)
                     }
                 }
